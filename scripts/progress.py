@@ -307,6 +307,8 @@ def label_names(item: dict) -> list[str]:
 
 
 FOUNDATION = "M00"
+# CI and ops tickets (a red main, steward and build-run trackers) are never requirements, whatever the config says
+OPS_LABELS = {"main-red", "steward", "fast-builder"}
 
 
 def sort_key(mid: str) -> tuple:
@@ -337,7 +339,7 @@ class ModuleResolver:
         self.label_pattern = re.compile(entry.get("moduleLabelPattern") or r"^m(\d{2})$", re.I)
         self.mention_pattern = re.compile(entry.get("moduleMentionPattern") or r"\bM(\d{2})\b")
         self.id_format = entry.get("moduleIdFormat") or "M{n:02d}"
-        self.exclude = set(entry.get("excludeIssueLabels") or [])
+        self.exclude = set(entry.get("excludeIssueLabels") or []) | OPS_LABELS
         self.tracked = entry.get("trackedIssueLabels") or []
         self.names: dict[str, str] = {}
         self.by_issue: dict[int, list[str]] = {}
@@ -1002,8 +1004,8 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
             # done by close date: the day the issue was closed (or, when still open, labelled done), and not before
             # its work merged; this is what moves on a busy day of closing requirements whose PRs opened weeks ago
             closed_for[n] = max(merged_work[n], marked[0])
-    # `closedCountsAsDone`: a requirement closed as completed is done even when no PR or commit ever named it
-    if entry.get("closedCountsAsDone"):
+    # `closedCountsAsDone` (default on): a requirement closed as completed is done even when no PR or commit named it
+    if entry.get("closedCountsAsDone", True):
         for n, it in by_number.items():
             if (n in merged_for or not resolver.is_tracked(it) or it.get("state") != "closed"
                     or it.get("state_reason") in ("not_planned", "duplicate")):
@@ -1157,7 +1159,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
         "issues_per_pr_week": None if not m_week else round(closed_week / m_week, 2),
     }
     return {"repo": full, "title": entry.get("title") or full, "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "closed_counts_as_done": bool(entry.get("closedCountsAsDone")), "has_code_columns": tree is not None, "warnings": warnings, "summary": summary, "modules": rows,
+            "closed_counts_as_done": bool(entry.get("closedCountsAsDone", True)), "has_code_columns": tree is not None, "warnings": warnings, "summary": summary, "modules": rows,
             "inferred_links": inferred,
             "window_start": points["week"].strftime("%Y-%m-%dT%H:%M:%SZ"),
             "merged_prs": [{"number": p["number"], "title": p.get("title"), "url": p.get("html_url"), "merged_at": p["merged_at"],
