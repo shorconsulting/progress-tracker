@@ -21,6 +21,7 @@ import collections
 import datetime as dt
 import fnmatch
 import html
+import http.client
 import json
 import os
 import re
@@ -143,11 +144,28 @@ def cmd_repos(args: argparse.Namespace) -> int:
 
 # ----------------------------------------------------------------------------- github
 
+RETRY_DELAYS = (2, 4, 8, 16, 30)
+
+
+def is_transient(msg: str) -> bool:
+    """Whether a failed GitHub read is worth retrying. Judged on the first (primary) error: an HTTP status decides
+    (5xx, 429, and a 403 that names a rate limit retry; 401/404/422 do not); without one, connection resets,
+    truncated reads and timeouts retry."""
+    msg = msg.removeprefix("GitHub API unavailable: ").split("; ")[0]
+    m = re.search(r"HTTP(?: Error)? ?(\d{3})", msg)
+    if m:
+        code = int(m.group(1))
+        return code >= 500 or code == 429 or (code == 403 and "rate limit" in msg.lower())
+    return bool(re.search(r"reset by peer|unexpected eof|eof occurred|timed out|timeout|connection (?:refused|aborted|closed)"
+                          r"|broken pipe|remote end closed|incomplete read|temporary failure|tls|ssl", msg, re.I))
+
+
 class GitHub:
     def __init__(self) -> None:
         self.gh = shutil.which("gh")
         self.token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
         self.mode = None
+        self.retry_after = 0.0
 
     def _gh(self, path: str) -> list | dict:
         p = subprocess.run([self.gh, "api", path], capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -160,10 +178,29 @@ class GitHub:
                                      headers={"Accept": "application/vnd.github+json",
                                               "User-Agent": "progress-tracker",
                                               **({"Authorization": f"Bearer {self.token}"} if self.token else {})})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            ra = (e.headers or {}).get("Retry-After", "")
+            self.retry_after = float(ra) if ra.isdigit() else 0.0
+            raise
 
     def get(self, path: str) -> list | dict:
+        """One API read, retried with backoff on transient failures (see `is_transient`); a real 401/404/422 fails at once."""
+        for attempt, delay in enumerate(RETRY_DELAYS + (None,)):
+            self.mode = None  # let gh and http both get a chance on every try
+            self.retry_after = 0.0
+            try:
+                return self._get_once(path)
+            except RuntimeError as e:
+                if delay is None or not is_transient(str(e)):
+                    raise
+                wait = min(max(delay, self.retry_after), 120)
+                log(f"retry {attempt + 1}/{len(RETRY_DELAYS)} in {wait:.0f}s: {path.split('?')[0]}: {str(e)[:120]}")
+                time.sleep(wait)
+
+    def _get_once(self, path: str) -> list | dict:
         errors = []
         if self.gh and self.mode in (None, "gh"):
             try:
@@ -176,7 +213,7 @@ class GitHub:
             out = self._http(path)
             self.mode = "http"
             return out
-        except (urllib.error.URLError, urllib.error.HTTPError) as e:
+        except (OSError, http.client.HTTPException) as e:  # URLError, HTTPError, timeouts, resets, truncated reads
             errors.append(f"http: {e}")
         raise RuntimeError("GitHub API unavailable: " + "; ".join(errors))
 
@@ -584,7 +621,7 @@ def default_branch(entry: dict, gh: GitHub, full: str) -> str:
 
 
 WRITE_LABELS = True  # --no-write turns the label pass into a read-only check
-MARK_MERGED_DONE = False  # --mark-merged-done: one-off backfill, label every issue with merged work `done`
+MARK_MERGED_DONE = False  # --mark-merged-done: one-off backfill (the repository key `markMergedDone` does it every run); never closes an issue
 
 LABEL_DEFAULTS = {
     "qa-passed": ("0E8A16", "Passed QA and ready to merge"),
@@ -782,6 +819,34 @@ def label_pr_modules(entry: dict, gh: "GitHub", full: str, prs: list[dict], reso
     return done
 
 
+def label_foundation_prs(entry: dict, gh: "GitHub", full: str, prs: list[dict], targets: set[int],
+                         resolver: "ModuleResolver", warnings: list[str], limit: int) -> int:
+    """Write the M00 label (`moduleLabelFormat` at 0, e.g. `m00`) on merged pull requests that name no tracked issue and
+    carry no module label, so their place under M00 is permanent on GitHub. A PR that already has a module label keeps it.
+    Stops at the first failure (a missing `m00` label would otherwise warn once per pull request)."""
+    fmt = entry.get("moduleLabelFormat")
+    if not (fmt and resolver.source == "labels" and WRITE_LABELS and entry.get("manageLabels", True) and gh.gh):
+        return 0
+    name = fmt.format(n=0)
+    done = 0
+    for p in prs:
+        if done >= limit:
+            break
+        if p["number"] not in targets or not p.get("merged_at") or resolver.from_labels(label_names(p)):
+            continue
+        r = subprocess.run([gh.gh, "pr", "edit", str(p["number"]), "-R", full, "--add-label", name],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        time.sleep(0.25)
+        if r.returncode != 0:
+            warnings.append(f"could not label PR #{p['number']} '{name}' (stopped labelling the rest): {r.stderr.strip()[:100]}")
+            break
+        p.setdefault("labels", []).append({"name": name})
+        done += 1
+    if done:
+        log(f"{full}: labelled {done} unlinked pull request(s) '{name}'")
+    return done
+
+
 def assign_modules(entry: dict, gh: GitHub, full: str, issues: list[dict], resolver: "ModuleResolver",
                    prs_for: dict[int, list[dict]], domain_to_module: dict[str, str],
                    module_names: dict[str, str], warnings: list[str],
@@ -827,11 +892,18 @@ def assign_modules(entry: dict, gh: GitHub, full: str, issues: list[dict], resol
     if assigned:
         log(f"{full}: assigned a module to {len(assigned)} issue(s)" + (" and labelled them" if writing else " (report only)"))
     left = [n for n in todo if n not in assigned]
+    if left and writing and entry.get("labelFoundation"):
+        name, limit, done = fmt.format(n=0), int(entry.get("labelCap") or 300), 0
+        for n in left:
+            if done >= limit or not apply_label(gh, full, by_number[n], name, warnings):
+                break
+            done += 1
+        log(f"{full}: labelled {done} of {len(left)} module-less issue(s) '{name}'")
     if left:
         note = (f"{len(left)} tracked issue(s) have no module and none could be inferred (counted under M00): "
                 + ", ".join(f"#{n}" for n in left[:15]) + (" ..." if len(left) > 15 else ""))
         # unattributed work is expected (unattributedIsExpected, or foundationForUnlinkedPrs): nothing left to act on
-        if entry.get("unattributedIsExpected") or entry.get("foundationForUnlinkedPrs"):
+        if entry.get("unattributedIsExpected") or entry.get("foundationForUnlinkedPrs") or entry.get("labelFoundation"):
             log(f"{full}: {note}")
         else:
             warnings.append(note)
@@ -985,7 +1057,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
             continue
         names = set(label_names(it))
         if (done_labels and not done_labels & names and entry.get("manageLabels", True)
-                and (MARK_MERGED_DONE or qa_labels & names)):
+                and (MARK_MERGED_DONE or entry.get("markMergedDone") or qa_labels & names)):
             if apply_label(gh, full, it, sorted(done_labels)[0], warnings):
                 labelled.append(n)
                 names = set(label_names(it))
@@ -1013,7 +1085,8 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
                 merged_for[n] = closed_for[n] = t
     if labelled:
         log(f"{full}: labelled done: " + ", ".join(f"#{n}" for n in labelled))
-    stuck = sorted(n for n in merged_work if n in by_number and n not in merged_for and resolver.is_tracked(by_number[n]))
+    stuck = sorted(n for n in merged_work if n in by_number and n not in merged_for and resolver.is_tracked(by_number[n])
+                   and by_number[n].get("state_reason") not in ("not_planned", "duplicate"))
     if stuck:
         warnings.append(f"{len(stuck)} issue(s) have merged work but are not closed or labelled done: "
                         + ", ".join(f"#{n}" for n in stuck[:15]) + (" ..." if len(stuck) > 15 else ""))
@@ -1022,7 +1095,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
     elif unlinked and entry.get("unattributedIsExpected"):
         log(f"{full}: {unlinked} merged PR(s) name no tracked issue (placed by the files they change)")
     elif unlinked:
-        warnings.append(f"{unlinked} merged PR(s) name no tracked issue (put 'Story #N' in the title or body so merges can be matched)")
+        warnings.append(f"{unlinked} merged PR(s) name no tracked issue (start a body line with 'Ref #N', or write 'No requirement')")
 
     # started = a PR opened or merged that names the requirement; commits on the default branch count only when
     # `startedFromCommits` is set (work that lands without a PR)
@@ -1046,7 +1119,6 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
     pr_mods = {p["number"]: attribute_pr(p, resolver, domain_to_module) or ([pr_file_mod[p["number"]]] if p["number"] in pr_file_mod else [])
                for p in prs}
     assign_modules(entry, gh, full, issues, resolver, prs_for, domain_to_module, module_names, warnings, pr_mods, rules)
-    label_pr_modules(entry, gh, full, prs, resolver, pr_mods, warnings, set(module_names))
     # with `foundationForUnlinkedPrs`, a PR that builds no tracked requirement (by name, or by inference when
     # inferPrLinks is on) is counted under M00 rather than placed in a module by its files or wording
     if entry.get("foundationForUnlinkedPrs"):
@@ -1061,6 +1133,13 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
                 moved += 1
         if moved:
             log(f"{full}: counted {moved} PR(s) that name no tracked issue under {FOUNDATION}")
+        unlinked_prs = {p["number"] for p in prs if p["number"] not in linked_prs}
+
+    # one shared per-run cap (`labelCap`, default 300) for pull-request labels; a labelled PR is skipped next run
+    cap = int(entry.get("labelCap") or 300)
+    cap -= label_pr_modules(entry, gh, full, prs, resolver, pr_mods, warnings, set(module_names), cap)
+    if entry.get("foundationForUnlinkedPrs"):
+        label_foundation_prs(entry, gh, full, prs, unlinked_prs, resolver, warnings, max(cap, 0))
 
     tz = entry.get("timezone") or DEFAULT_TZ
     week_start = window_start(now, 7, tz)
@@ -1325,6 +1404,70 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 1 if failures and not results else 0
 
 
+def cmd_selftest(args: argparse.Namespace) -> int:
+    """Offline checks: the retry classifier and loop, and the done pass (a done-labelled or closed issue is never `stuck`,
+    markMergedDone labels the rest and nothing closes an issue). Run: progress.py selftest"""
+    global WRITE_LABELS, apply_label
+    for msg, want in [("gh: Not Found (HTTP 404)", False), ("gh: Bad credentials (HTTP 401)", False), ("gh: Unprocessable (HTTP 422)", False),
+                      ("gh: Bad Gateway (HTTP 502)", True), ("gh: HTTP 429: slow down", True),
+                      ("gh: HTTP 403: You have exceeded a secondary rate limit", True), ("gh: HTTP 403: Resource not accessible", False),
+                      ("gh: read tcp: connection reset by peer", True), ("gh: unexpected EOF", True),
+                      ("http: <urlopen error [Errno 60] Operation timed out>", True), ("http: HTTP Error 404: Not Found", False)]:
+        assert is_transient(msg) is want, msg
+    g, calls = GitHub(), []
+    outcomes = [RuntimeError("gh: unexpected EOF"), RuntimeError("gh: connection reset by peer"), {"ok": 1}]
+
+    def flaky(path):
+        calls.append(path)
+        r = outcomes.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    g._get_once = flaky
+    real_sleep, real_apply = time.sleep, apply_label
+    time.sleep = lambda s: None
+    try:
+        assert g.get("x") == {"ok": 1} and len(calls) == 3
+        outcomes[:] = [RuntimeError("gh: Not Found (HTTP 404)")]
+        try:
+            g.get("x")
+            raise AssertionError("404 must fail at once")
+        except RuntimeError:
+            assert not outcomes
+
+        ts = lambda d: f"2026-01-{d:02d}T00:00:00Z"  # noqa: E731
+        mk = lambda n, labels=(), state="open", reason=None: {  # noqa: E731
+            "number": n, "title": f"req {n}", "body": "", "state": state, "state_reason": reason, "created_at": ts(1),
+            "updated_at": ts(5), "closed_at": ts(6) if state == "closed" else None, "labels": [{"name": l} for l in labels]}
+        pr = lambda n, ref: {"number": n, "title": f"work Ref #{ref}", "body": f"Ref #{ref}", "state": "closed",  # noqa: E731
+                             "created_at": ts(2), "merged_at": ts(3), "labels": []}
+
+        class Fake:
+            gh = "gh"
+
+            def paginate(self, path):
+                if path.endswith("/events"):
+                    return [{"event": "labeled", "created_at": ts(7), "label": {"name": "done"}}]
+                if "issues?" in path:
+                    return [mk(1, ["done"]), mk(2, state="closed", reason="completed"), mk(3, state="closed", reason="not_planned"), mk(4), mk(5)]
+                return [pr(11, 1), pr(12, 2), pr(13, 3), pr(14, 4), pr(15, 5)]
+        entry = {"repo": "o/r", "doneFromCommits": False, "manageLabels": True, "moduleSource": "labels"}
+        now = dt.datetime(2026, 2, 1, tzinfo=UTC)
+        WRITE_LABELS = False
+        r = analyze_repo(dict(entry), Fake(), now, allow_clone=False)
+        stuck = [w for w in r["warnings"] if "merged work" in w]
+        assert len(stuck) == 1 and stuck[0].endswith(": #4, #5"), stuck  # #1 done-labelled, #2 closed, #3 not planned
+        marked = []
+        apply_label = lambda gh, full, it, name, w: (marked.append((it["number"], name)), it["labels"].append({"name": name}), True)[2]  # noqa: E731
+        r = analyze_repo({**entry, "markMergedDone": True}, Fake(), now, allow_clone=False)
+        assert [m[0] for m in marked] == [2, 3, 4, 5] and {m[1] for m in marked} == {"done"}, marked  # labels only, no closing
+        assert not [w for w in r["warnings"] if "merged work" in w]
+    finally:
+        time.sleep, apply_label, WRITE_LABELS = real_sleep, real_apply, True
+    print("selftest: ok")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="progress.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1350,6 +1493,8 @@ def main(argv: list[str] | None = None) -> int:
     rr.add_argument("--title")
     rr.add_argument("--modules", help="name of a module probes file in config/modules/ or ~/.claude/progress-tracker/modules/")
     rr.set_defaults(fn=cmd_repos)
+    st = sub.add_parser("selftest", help="offline checks of the retry classifier and the done pass")
+    st.set_defaults(fn=cmd_selftest)
     cp = sub.add_parser("config-path", help="print the config file path")
     cp.set_defaults(fn=lambda a: (print(CONFIG_PATH), 0)[1])
     args = ap.parse_args(argv)

@@ -92,6 +92,15 @@ The prompt runs the command unattended and ends with the artifact link.
   **Unlinked PRs to M00:** `foundationForUnlinkedPrs: true` counts every PR that builds no tracked requirement under M00
   rather than in the module its files point to. `unattributedIsExpected: true` keeps placement by files and only drops
   the unlinked-PR and no-module warnings.
+  **Permanent M00:** with `moduleLabelFormat` (`m{n:02d}`), `foundationForUnlinkedPrs: true` also writes the M00 label
+  (`m00`) on merged PRs that name no tracked issue and carry no module label (a PR with a module label keeps it), and
+  `labelFoundation: true` writes `m00` on tracked issues whose module cannot be inferred, so the count is permanent
+  on GitHub and the no-module warning goes. At most `labelCap` (default 300) labels per kind per run; labelled items are
+  skipped next run, so a big first run finishes over a few. `--no-write` and `manageLabels: false` turn all of it off.
+  **Mark done every run:** `markMergedDone: true` puts the done label (`doneLabels`, default `done`) on every tracked issue
+  with merged work that lacks it, on every run (`--mark-merged-done` does it once). The script never closes an issue.
+  **Flaky networks:** each GitHub read retries up to 5 times (2, 4, 8, 16, 30 s; `Retry-After` honoured) on resets,
+  truncated reads, timeouts, 5xx, 429 and rate-limit 403s; a 401/404/422 fails at once. `progress.py selftest` checks it offline.
   **Modules from code:** a probes file with `match` globs and `keywords` places PRs by the files they change and issues by
   their PR or their words (`config/modules/tidyhaus.json`).
   **% started** (the meter) = requirements with a PR opened or merged that names them / all tracked requirements; **% done**
@@ -102,7 +111,11 @@ The prompt runs the command unattended and ends with the artifact link.
   commit on the default branch that cites it. Marked done: the issue is closed or carries `done`. An issue with merged
   work and `qa-passed` earns `done`, which a report run applies itself after creating any missing status label
   (`report --no-write` for a read-only run). Merged work that is not marked is listed as a warning, as are merged PRs
-  that name no issue. `qaLabels` / `doneLabels` rename the labels or, set to `[]`, opt a repo out.
+  that name no issue. `qaLabels` / `doneLabels` rename the labels or, set to `[]`, opt a repo out. A merged-work issue closed as not planned
+  or duplicate is not warned about. Report runs never close an issue.
+  Example (HPortHealth/app): `"trackedIssueLabels": []`, `"excludeIssueLabels": ["epic"]`, `"moduleLabelFormat": "m{n:02d}"`,
+  `"foundationForUnlinkedPrs": true`, `"labelFoundation": true`, `"markMergedDone": true`, `"labelCap": 1000`. Unlinked merged
+  PRs are matched by a body line starting `Ref #N`, or `No requirement`.
 - **Δ 1d / Δ 7d**: the same percentage recomputed as of 24 hours / 7 days ago (issues that existed then, done by
   then), in percentage points. A negative delta means new issues were filed faster than work landed.
 - **PRs 1d / 7d / open**: merged pull requests attributed to the module by label, a mention matching
