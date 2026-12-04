@@ -309,7 +309,7 @@ def label_names(item: dict) -> list[str]:
 def module_label_name(mid: str, label: str, description: str) -> str:
     """A module's name from its label's description: "9.65 Account Closure" names 9.65 "Account Closure"."""
     name = html.unescape((description or "").strip())
-    name = re.sub(rf"^{re.escape(mid)}(?![\w.])[\s\-\u2013\u2014:\u00b7]*", "", name).strip()
+    name = re.sub(rf"^{re.escape(mid)}(?!\w|\.\d)[\s.\-\u2013\u2014:\u00b7]*", "", name, flags=re.I).strip()
     return "" if name in ("", mid, label) else name
 
 
@@ -317,7 +317,7 @@ def names_from_labels(gh: "GitHub", full: str, resolver: "ModuleResolver", warni
     """Module names from the descriptions of the module labels, for modules the probes file and epics leave unnamed."""
     try:
         labels = gh.paginate(f"repos/{full}/labels")
-    except RuntimeError as e:
+    except (RuntimeError, ValueError, OSError) as e:  # optional: never lose the run over names
         warnings.append(f"could not read module label descriptions ({e})")
         return {}
     names = {}
@@ -912,9 +912,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
             module_names.setdefault(m["id"], html.unescape(m["name"]))
             for d in m.get("backend", []) + m.get("hooks", []):
                 domain_to_module.setdefault(d.split("/")[-1], m["id"])
-    # curated names (epics, then the probes file) win; a module label's description names any module they leave out
-    for mid, name in names_from_labels(gh, full, resolver, warnings).items():
-        module_names.setdefault(mid, name)
+    label_module_names = names_from_labels(gh, full, resolver, warnings)
 
     # pull requests
     merged = [p for p in prs if p.get("merged_at")]
@@ -1122,7 +1120,11 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
     # merged pull requests no module claims are real work: give them a row rather than dropping them from the table
     if any(not pr_mods[p["number"]] for p in merged):
         all_ids.add(FOUNDATION)
-    unnamed = sorted((m for m in all_ids if m != FOUNDATION and module_names.get(m, m) == m), key=sort_key)
+    # curated names (epics, then the probes file) win; a label description names only modules already in the table
+    for mid in all_ids:
+        if module_names.get(mid, mid) in ("", mid) and mid in label_module_names:
+            module_names[mid] = label_module_names[mid]
+    unnamed = sorted((m for m in all_ids if m != FOUNDATION and module_names.get(m, m) in ("", m)), key=sort_key)
     if unnamed:
         warnings.append(f"modules with no name: {', '.join(unnamed)} (give the module label a description, "
                         f"such as '{unnamed[0]} <name>', or add the name to the module probes file)")
