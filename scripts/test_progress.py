@@ -574,5 +574,28 @@ class NotRequirementTests(unittest.TestCase):
         self.assertTrue(ok("feat(m05): budgets", [req], labels=["fast-builder", "lane:1"]))  # who built it is not what it is
 
 
+class RetryTests(unittest.TestCase):
+    def test_get_retries_a_dropped_connection_but_not_a_404(self):
+        gh = progress.GitHub.__new__(progress.GitHub)
+        calls = []
+
+        def flaky(path):
+            calls.append(path)
+            if path == "gone":
+                raise RuntimeError("GitHub API unavailable: gh: gh: Not Found (HTTP 404)")
+            if len(calls) < 3:
+                raise RuntimeError("GitHub API unavailable: gh: unexpected EOF; http: HTTP Error 404: Not Found")
+            return {"ok": True}
+
+        gh._get_once = flaky
+        progress.time.sleep = lambda s: None
+        self.assertEqual(gh.get("x"), {"ok": True})
+        self.assertEqual(len(calls), 3)
+        calls.clear()
+        with self.assertRaises(RuntimeError):
+            gh.get("gone")
+        self.assertEqual(len(calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -164,6 +164,17 @@ class GitHub:
             return json.loads(r.read().decode("utf-8"))
 
     def get(self, path: str) -> list | dict:
+        # a dropped connection must not cost a 15-minute run: retry anything that is not GitHub's own 4xx answer
+        for attempt in range(4):
+            try:
+                return self._get_once(path)
+            except RuntimeError as e:
+                if attempt == 3 or re.search(r"\(HTTP 4\d\d\)", str(e)):
+                    raise
+                time.sleep(5 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    def _get_once(self, path: str) -> list | dict:
         errors = []
         if self.gh and self.mode in (None, "gh"):
             try:
