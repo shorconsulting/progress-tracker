@@ -304,7 +304,7 @@ class Tree:
 
 # Defect and CI tickets are never requirements, whatever the config says: a wrong behavior being repaired, or build and
 # test machinery, adds nothing to what the product has to do. Matched case-insensitively against issue and PR labels.
-NOT_REQUIREMENT_LABELS = {"bug", "defect", "kind:defect", "ci", "kind:ci", "flake", "main-red", "steward", "fast-builder"}
+NOT_REQUIREMENT_LABELS = {"bug", "defect", "kind:defect", "ci", "kind:ci", "flake", "main-red"}
 # conventional-commit types that repair or maintain rather than build (`fix(m05): ...`, `ci: ...`, `test(x)!: ...`)
 NOT_REQUIREMENT_PR_TITLE = re.compile(r"^\s*(fix|bugfix|hotfix|ci|test|tests|build|chore|revert)\s*(\([^)]*\))?!?:", re.I)
 

@@ -83,8 +83,8 @@ The prompt runs the command unattended and ends with the artifact link.
   (wyset, where work lands on main with `Ref #NN` and stories stay open) a default-branch commit citing the
   issue counts too, within `commitLookbackDays`. `trackedIssueLabels` limits the base (`agent:build`, `story`);
   `excludeIssueLabels` drops epics, questions, duplicates and the like.
-  **Defects and CI are never requirements.** An issue labelled `bug`, `defect`, `kind:defect`, `ci`, `kind:ci`, `flake`,
-  `main-red`, `steward` or `fast-builder` is left out of every count, whatever the config says. A pull request
+  **Defects and CI are never requirements.** An issue labelled `bug`, `defect`, `kind:defect`, `ci`, `kind:ci`, `flake`
+  or `main-red` is left out of every count, whatever the config says. A pull request
   is left out of every PR count and list when it carries one of those labels, is titled as a `fix`, `ci`, `test`,
   `build`, `chore` or `revert` (`fix(m05): ...`), or names only such tickets. One that cites a tracked requirement still
   shows the requirement was worked on, so the requirement bars do not change because of this rule.

@@ -571,6 +571,7 @@ class NotRequirementTests(unittest.TestCase):
             self.assertFalse(ok(title), title)
         self.assertFalse(ok("feat: guard deleteUser", [bug]))  # names only a defect ticket
         self.assertFalse(ok("feat: faster runners", labels=["kind:ci"]))
+        self.assertTrue(ok("feat(m05): budgets", [req], labels=["fast-builder", "lane:1"]))  # who built it is not what it is
 
 
 if __name__ == "__main__":
