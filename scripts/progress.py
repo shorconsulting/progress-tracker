@@ -302,6 +302,27 @@ class Tree:
 
 # ----------------------------------------------------------------------------- metrics
 
+# Defect and CI tickets are never requirements, whatever the config says: a wrong behavior being repaired, or build and
+# test machinery, adds nothing to what the product has to do. Matched case-insensitively against issue and PR labels.
+NOT_REQUIREMENT_LABELS = {"bug", "defect", "kind:defect", "ci", "kind:ci", "flake", "main-red", "steward", "fast-builder"}
+# conventional-commit types that repair or maintain rather than build (`fix(m05): ...`, `ci: ...`, `test(x)!: ...`)
+NOT_REQUIREMENT_PR_TITLE = re.compile(r"^\s*(fix|bugfix|hotfix|ci|test|tests|build|chore|revert)\s*(\([^)]*\))?!?:", re.I)
+
+
+def not_requirement(item: dict) -> bool:
+    """An issue or pull request labelled as a defect or CI ticket."""
+    return any(l.lower() in NOT_REQUIREMENT_LABELS for l in label_names(item))
+
+
+def is_requirement_pr(pr: dict, named: list[dict], is_tracked) -> bool:
+    """Whether a pull request counts as build work. `named` are the issues it names. It does not when it carries a
+    defect or CI label, is titled as a fix / ci / test / build / chore / revert, or names defect or CI tickets and
+    no tracked requirement."""
+    if not_requirement(pr) or NOT_REQUIREMENT_PR_TITLE.match(pr.get("title") or ""):
+        return False
+    return any(is_tracked(i) for i in named) or not any(not_requirement(i) for i in named)
+
+
 def label_names(item: dict) -> list[str]:
     return [l["name"] if isinstance(l, dict) else str(l) for l in item.get("labels", [])]
 
@@ -394,7 +415,7 @@ class ModuleResolver:
         labels = label_names(issue)
         if self.source == "epics" and issue["number"] in self.epic_numbers:
             return False
-        if self.exclude and any(l in self.exclude for l in labels):
+        if not_requirement(issue) or (self.exclude and any(l in self.exclude for l in labels)):
             return False
         return not self.tracked or any(t in labels for t in self.tracked)
 
@@ -912,13 +933,21 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
                 out.update(alias_of[k] for k in range(lo, min(max(hi, lo), lo + 50) + 1) if k in alias_of)  # ponytail: a range spans at most 50
         return out
 
+    # defect and CI pull requests are not build work: they appear in no PR count or list. One that names a tracked
+    # requirement still shows that requirement was worked on, so the requirement bars do not move because of this.
+    issue_by_number = {i["number"]: i for i in issues}
+    build_pr = {p["number"] for p in prs if is_requirement_pr(
+        p, [issue_by_number[n] for n in refs_in(p.get("title") or "", p.get("body") or "") if n in issue_by_number], resolver.is_tracked)}
+    not_req_issues = sum(1 for i in issues if not_requirement(i))
+    log(f"{full}: left out {len(prs) - len(build_pr)} defect / CI pull request(s) and {not_req_issues} defect / CI issue(s) (not requirements)")
+
     pr_merge: dict[int, dt.datetime] = {}
     unlinked = 0
     prs_for: dict[int, list[dict]] = {}
     for p in merged:
         t = parse_ts(p["merged_at"])
         refs = [n for n in refs_in(p.get("title") or "", p.get("body") or "") if n in resolver.by_issue]
-        unlinked += not refs
+        unlinked += not refs and p["number"] in build_pr
         for n in refs:
             prs_for.setdefault(n, []).append(p)
             if t is not None and (n not in pr_merge or t < pr_merge[n]):
@@ -935,7 +964,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
         tracked_issues = [i for i in issues if resolver.is_tracked(i)]
         tracked_nums = {i["number"] for i in tracked_issues}
         named = lambda p: [n for n in refs_in(p.get("title") or "", p.get("body") or "") if n in tracked_nums]  # noqa: E731
-        unnamed = [p for p in prs if (p.get("merged_at") or p.get("state") == "open") and not named(p)]
+        unnamed = [p for p in prs if (p.get("merged_at") or p.get("state") == "open") and not named(p) and p["number"] in build_pr]
         for pn, (n, score, how) in infer_pr_links(unnamed, tracked_issues).items():
             p = next(q for q in unnamed if q["number"] == pn)
             inferred.append({"pr": pn, "pr_title": p.get("title"), "issue": n, "issue_title": next(i for i in issues if i["number"] == n).get("title"),
@@ -1068,13 +1097,13 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
     counts = {k: issue_counts(issues, t, resolver, merged_for, strict=True, started_for=started_for) for k, t in points.items()}
     closed_counts = {k: issue_counts(issues, points[k], resolver, closed_for, strict=True) for k in ("now", "day")}
 
-    open_prs = [p for p in prs if p.get("state") == "open"]
+    open_prs = [p for p in prs if p.get("state") == "open" and p["number"] in build_pr]
 
     def merged_between(a: dt.datetime, b: dt.datetime, module: str | None = None) -> int:
         n = 0
         for p in merged:
             t = parse_ts(p["merged_at"])
-            if t is None or not (a < t <= b):
+            if t is None or not (a < t <= b) or p["number"] not in build_pr:
                 continue
             if module is None or module in pr_mods[p["number"]] or (module == FOUNDATION and not pr_mods[p["number"]]):
                 n += 1
@@ -1092,7 +1121,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
 
     all_ids = set(counts["now"]) | set(module_names)
     # merged pull requests no module claims are real work: give them a row rather than dropping them from the table
-    if any(not pr_mods[p["number"]] for p in merged):
+    if any(not pr_mods[p["number"]] for p in merged if p["number"] in build_pr):
         all_ids.add(FOUNDATION)
     rows = []
     for mid in sorted(all_ids, key=sort_key):
@@ -1162,7 +1191,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
             "window_start": points["week"].strftime("%Y-%m-%dT%H:%M:%SZ"),
             "merged_prs": [{"number": p["number"], "title": p.get("title"), "url": p.get("html_url"), "merged_at": p["merged_at"],
                             "modules": pr_mods[p["number"]] or [FOUNDATION]}
-                           for p in sorted(merged, key=lambda p: p["merged_at"])
+                           for p in sorted((q for q in merged if q["number"] in build_pr), key=lambda p: p["merged_at"])
                            if (parse_ts(p["merged_at"]) or now) > points["week"]]}
 
 

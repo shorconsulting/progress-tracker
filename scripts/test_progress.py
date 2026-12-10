@@ -550,5 +550,28 @@ class LayoutTest(unittest.TestCase):
             self.assertIn("<title>Ranch Rides build progress</title>", pages[0][2].read_text())
 
 
+class NotRequirementTests(unittest.TestCase):
+    def test_defect_and_ci_issues_are_never_tracked(self):
+        res = progress.ModuleResolver({"trackedIssueLabels": ["agent:build"]}, [], "o/r")
+        lab = lambda *names: {"number": 1, "labels": [{"name": n} for n in names]}  # noqa: E731
+        self.assertTrue(res.is_tracked(lab("agent:build", "m05", "kind:scope")))
+        for bad in ("kind:defect", "kind:ci", "bug", "Bug", "flake", "main-red"):
+            self.assertFalse(res.is_tracked(lab("agent:build", "m05", bad)), bad)
+
+    def test_defect_and_ci_pull_requests_do_not_count(self):
+        req, bug = {"number": 1, "labels": [{"name": "m05"}]}, {"number": 2, "labels": [{"name": "kind:defect"}]}
+        tracked = lambda i: i is req  # noqa: E731
+        ok = lambda title, named=(), labels=(): progress.is_requirement_pr(  # noqa: E731
+            {"title": title, "labels": [{"name": n} for n in labels]}, list(named), tracked)
+        self.assertTrue(ok("feat(m05): budgets screen"))
+        self.assertTrue(ok("Fix the budgets screen layout per the spec"))  # a sentence, not a commit type
+        self.assertFalse(ok("fix(m05): repair the budgets screen", [req]))  # a fix is a fix even when it cites a requirement
+        self.assertTrue(ok("feat: budgets", [req, bug]))
+        for title in ("fix(m05): wrong total", "ci: cache pnpm", "test(orders): cover edit", "chore!: bump", "Revert: x", "build(deps): y"):
+            self.assertFalse(ok(title), title)
+        self.assertFalse(ok("feat: guard deleteUser", [bug]))  # names only a defect ticket
+        self.assertFalse(ok("feat: faster runners", labels=["kind:ci"]))
+
+
 if __name__ == "__main__":
     unittest.main()
