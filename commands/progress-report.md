@@ -25,7 +25,7 @@ never Monday to today. The 1-day change is a secondary figure.
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/progress.py" report $ARGUMENTS
    ```
 
-   Where `python3` is not installed (Windows), use `python` for this and step 4. It prints a markdown summary, the
+   Where `python3` is not installed (Windows), use `python` for every script step. It prints a markdown summary, the
    paths of the overview `report.html` and `report.json` (under `~/.claude/progress-tracker/out/<date>/`, with a copy
    in `out/latest/`), and one line per repository:
    `repo-html: <owner/repo> | <artifact title> | <path>`. It needs GitHub read access through `gh` or a `GH_TOKEN` /
@@ -33,41 +33,83 @@ never Monday to today. The 1-day change is a secondary figure.
    directory when it is a clone, else a blobless clone under `~/.claude/progress-tracker/repos/`). If a repository
    fails, the others still report; the failure is listed at the end.
 
+   The first run for a repository fetches everything from GitHub and saves it under
+   `~/.claude/progress-tracker/cache/`; every later run fetches only what changed since and is much shorter. A run
+   that fails (a rate limit, a dropped connection) keeps what it did read, so run the same command again. Add
+   `--full` only when asked to, after issues were deleted or moved to another repository, or when the numbers look
+   wrong: it throws the saved copy away and fetches everything again.
+
    Without notes, each page opens with a short factual paragraph generated from the numbers and has no plain-terms
-   section. Steps 2 to 4 add the words.
+   section. Steps 2 to 5 add the words.
 
-2. **Draft the notes (one agent, Sonnet).** For each repository in `report.json` (`repos[].merged_prs` lists the pull
-   requests merged after `repos[].window_start`, with their modules), spawn an agent to write
-   `<notes>/<slug>.json`, where `<notes>` is `<out dir>/notes` and `<slug>` is the repository lowercased with
-   non-alphanumerics replaced by `-` (`Velocity-Org/ranch-rides` becomes `velocity-org-ranch-rides`). Give it the
-   report.json path, the repository, and these rules:
+2. **Plan the notes.** Yesterday's checked notes are reused; only what is new gets written and checked.
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/progress.py" notes-plan <out dir>/report.json
+   ```
+
+   It prints one line per repository and writes `<notes>/<slug>.plan.json`, where `<notes>` is `<out dir>/notes` and
+   `<slug>` is the repository lowercased with non-alphanumerics replaced by `-` (`Velocity-Org/ranch-rides` becomes
+   `velocity-org-ranch-rides`). The plan holds:
+   - `carried`: bullets from the last checked notes whose pull requests are all still in the window, by module;
+   - `skipped`: pull requests an earlier run read and chose not to describe;
+   - `todo`: pull requests merged in the window that no carried bullet covers;
+   - `recheck`: modules that have carried bullets and new pull requests;
+   - `intro`, `coming`: the last run's.
+
+   When a repository's line says `nothing new` (no pull request merged and none left the window since the notes
+   were checked), the script has already written its checked notes file: skip steps 3 and 4 for that repository.
+   When bullets were only dropped and there is no `todo`, step 3 still runs, to rewrite the intro. With no earlier notes everything is `todo`, which is a first run.
+
+3. **Draft the new notes (one agent, Sonnet).** For each repository with a `todo`, spawn an agent to write
+   `<notes>/<slug>.json`. Give it the plan path, the report.json path (`repos[].merged_prs` lists the pull requests
+   merged after `repos[].window_start`, with their modules; defect and CI pull requests are already left out), the
+   repository, the local checkout path, and these rules:
+   - Copy the `carried` bullets as they are. Write new bullets only for the `todo` pull requests and mark each
+     `"new": true`. A `todo` pull request that is documentation, tests or housekeeping only gets no bullet: add it to
+     `skipped` (start from the plan's list) so later runs do not read it again.
+   - Before describing a pull request, find its commit on the default branch in the local checkout and read the
+     diff, not only the title and body. One whose commit is not on the default branch (it merged into a side branch)
+     gets no bullet and is not added to `skipped`.
    - Write what a person using the product will notice, in plain words, grouped by module, from the user's side. No
-     issue numbers or code names in the text. American spelling; no em dashes.
-   - Only pull requests merged after `window_start` count. Read each PR's title, body and diff before describing it.
+     issue numbers, file names or code names in the text. American spelling; no em dashes; no "I" or "we".
    - Never say something is built, live or released unless a merged PR shows it; never say live unless the deployed
-     commit contains it. A rule with no screen says so. Staff-only behavior is labeled staff-only. A setting that is
-     stored but not acted on says so.
+     commit contains it. A rule with no screen says so, and so does a screen with no menu entry. Staff-only behavior
+     is labeled staff-only. A setting that is stored but not acted on says so. Something switched off by default, or
+     not connected to the outside service it needs, says so.
    - Every bullet carries `evidence`: the PR numbers it rests on.
-   - Shape: `{"intro": "...", "modules": {"<id> <module name>": [{"text": "...", "evidence": ["PR #91"]}]}, "coming": [{"module": "<id> <name>", "text": "...", "evidence": []}]}`
-     where `intro` is a plain-language paragraph of the latest progress (2 to 4 sentences).
+   - Rewrite `intro` for the whole window (2 to 4 plain sentences on the latest progress) and refresh `coming` from
+     the pull requests open now, each with its PR in `evidence`.
+   - Shape: `{"intro": "...", "modules": {"<id> <module name>": [{"text": "...", "evidence": ["PR #91"], "new": true}]}, "coming": [{"module": "<id> <name>", "text": "...", "evidence": ["PR #95"]}], "skipped": ["PR #92"]}`
 
-3. **Fact-check (a different agent, Opus).** Spawn a fresh agent that did not write the draft. It checks every
-   sentence of the intro, bullets and coming items against the merged PRs, their commit messages and diffs: merged in
-   the window, does no more than the sentence says (screen or only a rule; client-facing or staff-only; stored or
-   acted on), not called live unless deployed, counts right, style rules met. It overwrites the notes file with the
-   corrected version, adds `"checked": true`, and writes `<notes>/<slug>.factcheck.md` listing every sentence as
-   correct / rewritten / removed with the reason. Read that report yourself. If it rewrote more than a third of the
-   sentences, run the check once more on its output. (The first Wyset page had 17 over-claims at this step.)
+4. **Fact-check what is new (a different agent, Opus).** Spawn a fresh agent that did not write the draft. It checks,
+   against the merged PRs, their commit messages, their diffs and the default branch as it is now:
+   - every sentence of the intro, every `"new": true` bullet and every coming item: merged in the window and on the
+     default branch, does no more than the sentence says (screen or only a rule; reachable from a menu or not;
+     client-facing or staff-only; stored or acted on; on or off by default; connected or not), not called live unless
+     deployed, counts right, style rules met;
+   - every carried bullet in a `recheck` module, and any carried sentence anywhere that says something is missing,
+     switched off or not connected: is it still true now that newer work has merged? These are checked against the
+     code on the default branch, which is quick. Other carried bullets were checked on an earlier run and stay as
+     they are.
 
-4. Re-render with the checked notes:
+   It overwrites the notes file with the corrected version, removes the `"new"` marks, adds `"checked": true`, and
+   writes `<notes>/<slug>.factcheck.md` listing every sentence it checked as correct / rewritten / removed with the
+   reason. Read that report yourself. If it rewrote more than a third of the new sentences, run the check once more
+   on those (Sonnet), asking it to confirm the first check's negative statements too, since a wrong "not connected"
+   misleads as much as a wrong "works". (The first Wyset page had 17 over-claims at this step; a Homeport draft
+   written from titles and bodies alone had half its sentences rewritten.)
+
+5. Re-render with the checked notes:
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/progress.py" render <out dir>/report.json --notes-dir <out dir>/notes
    ```
 
-   A notes file without `"checked": true` is ignored by the renderer.
+   A notes file without `"checked": true` is ignored by the renderer. Rendering also saves the checked notes to
+   `~/.claude/progress-tracker/out/latest/notes/`, which is what the next run's step 2 carries forward.
 
-5. Publish each `repo-html:` page as its own artifact, using the artifact title printed on that line. Call the
+6. Publish each `repo-html:` page as its own artifact, using the artifact title printed on that line. Call the
    Artifact tool with `action: "list"` once and, for each page, look for an artifact with exactly that title; when one
    exists, publish to its `url` so the link stays the same day to day (read it first if this session has not
    published it). Otherwise, when an artifact is titled `Build progress` (the name versions before 0.8.6 used) and
@@ -78,7 +120,7 @@ never Monday to today. The 1-day change is a secondary figure.
    `report.html` under the title `Build progress`, to an artifact holding more than one repository or a new one. With
    one repository, skip the overview. For a test run, use a new title (for example `<Title> build progress (test)`) so no team's existing page is overwritten.
 
-6. Reply with the markdown summary the script printed followed by one artifact link per repository, then the overview
+7. Reply with the markdown summary the script printed followed by one artifact link per repository, then the overview
    link if published, plus one line on anything the fact-check removed. Keep the module order as printed. If the
    script reported a warning or a failed repository, say so in one line each.
 

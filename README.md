@@ -156,7 +156,8 @@ Tests: `python3 -m unittest discover -s tools/claude-plugins/progress-tracker/sc
 ## Script
 
 ```
-python3 scripts/progress.py report [--only a/b] [--skip a/b] [--notes-dir DIR] [--out DIR]
+python3 scripts/progress.py report [--only a/b] [--skip a/b] [--notes-dir DIR] [--out DIR] [--full]
+python3 scripts/progress.py notes-plan report.json [--prev DIR]    # which checked bullets carry over, which PRs are new
 python3 scripts/progress.py render report.json --notes-dir DIR     # re-render after the notes are checked
 python3 scripts/test_progress.py
 ```
@@ -164,7 +165,18 @@ python3 scripts/test_progress.py
 Notes are `<repo slug>.json` files in `--notes-dir` (`intro`, `modules`, `coming`, `checked`); a file without
 `"checked": true` is never rendered.
 
+Runs are incremental. The first run for a repository fetches every issue and pull request and saves them under
+`~/.claude/progress-tracker/cache/<repo slug>.json.gz`; later runs ask GitHub only for what changed since the last
+finished run (issues by `since`, pull requests newest-change-first, the last 14 days of commits, and a done label's
+date only for an issue that changed). The numbers are computed from the full saved set every time, so they are the
+same as a full run's. `report --full` discards the saved copy; use it after issues are deleted or transferred,
+which the incremental read cannot see. The notes work the same way: `notes-plan` keeps the checked bullets whose
+pull requests are still in the 7-day window, and only pull requests no bullet covers are drafted and fact-checked.
+
 ## Changes
 
 - 0.9.0: report rebuilt in the build-status layout; 7-day window at the same time of day; fact-checked plain-terms
   notes and Coming next; one page per repository (from the HomePort copy, commit 20b9fd83).
+- 0.11.0: incremental runs. GitHub data is saved per repository and later runs fetch only what changed (`--full`
+  rebuilds); `notes-plan` carries checked bullets forward so only new pull requests are drafted and fact-checked;
+  the drafting rules now require reading the diff and confirming the commit is on the default branch.
