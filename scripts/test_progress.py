@@ -573,5 +573,75 @@ class NotRequirementTests(unittest.TestCase):
         self.assertFalse(ok("feat: faster runners", labels=["kind:ci"]))
 
 
+class Incremental(unittest.TestCase):
+    def test_second_run_reads_only_changes_and_reports_the_same(self):
+        lab = lambda *n: [{"name": x} for x in n]  # noqa: E731
+        issue = lambda n, l: {"number": n, "title": f"T{n}", "body": "", "state": "open", "labels": lab(*l),  # noqa: E731
+                              "created_at": "2026-09-01T00:00:00Z", "closed_at": None, "updated_at": "2026-10-01T00:00:00Z"}
+        epic = issue(1, ["epic"]); epic["title"] = "[E01] Core"; epic["body"] = "#2 #3"
+        issues = [epic, issue(2, ["story", "done"]), issue(3, ["story"])]
+        pr = lambda n, ref, merged: {"number": n, "state": "closed" if merged else "open", "merged_at": merged,  # noqa: E731
+                                     "created_at": "2026-09-30T00:00:00Z", "updated_at": merged or "2026-09-30T00:00:00Z",
+                                     "title": f"Story #{ref}", "body": "", "labels": [], "head": {"big": 1}}
+        prs = [pr(9, 2, "2026-10-01T00:00:00Z"), pr(10, 3, None)]
+        calls = []
+
+        class Fake:
+            gh = None
+            def get(self, path):
+                calls.append(path)
+                if "/pulls" in path:  # the incremental read: newest change first
+                    return sorted(prs, key=lambda p: p["updated_at"], reverse=True)
+                return {"default_branch": "main"}
+            def paginate(self, path, per_page=100):
+                calls.append(path)
+                if path.endswith("/events"):
+                    return [{"event": "labeled", "created_at": "2026-10-01T00:00:00Z", "label": {"name": "done"}}]
+                if "/issues" in path:
+                    since = re.search(r"since=([^&]+)", path)
+                    return [i for i in issues if not since or i["updated_at"] >= since.group(1)]
+                return prs if "/pulls" in path else [] if "/commits" in path else lab("done")
+
+        entry = {"repo": "o/r", "moduleSource": "epics", "epicLabel": "epic", "epicIdPattern": r"^\[E(\d+)\]",
+                 "moduleIdFormat": "E{n:02d}", "trackedIssueLabels": ["story"], "manageLabels": False}
+        plain = progress.analyze_repo(dict(entry), Fake(), NOW, False)["summary"]
+        store = progress.load_store("o/r", fresh=True)
+        first = progress.analyze_repo(dict(entry), Fake(), NOW, False, store=store)["summary"]
+        self.assertEqual(first, plain)  # a store changes how much is fetched, never the numbers
+        self.assertNotIn("head", store["prs"]["9"])
+        store["synced"] = ts(NOW - progress.OVERLAP)
+        progress.save_store("o/r", store)
+
+        # nothing changed: the second run asks only for changes and looks up no label date again
+        store, calls[:] = progress.load_store("o/r"), []
+        again = progress.analyze_repo(dict(entry), Fake(), NOW + progress.DAY, False, store=store)
+        self.assertEqual(again["summary"]["issues_done"], first["issues_done"])
+        self.assertTrue(any("since=" in c and "/issues" in c for c in calls))
+        self.assertTrue(any("sort=updated" in c for c in calls))
+        self.assertFalse(any(c.endswith("/events") for c in calls))
+
+        # PR 10 merges and its issue is marked done after the sync: both are picked up
+        later = ts(NOW + progress.DAY)
+        prs[1].update(state="closed", merged_at=later, updated_at=later)
+        issues[2].update(labels=lab("story", "done"), updated_at=later)
+        calls[:] = []
+        after = progress.analyze_repo(dict(entry), Fake(), NOW + 2 * progress.DAY, False, store=store)
+        self.assertEqual(after["summary"]["issues_done"], 2)
+        self.assertEqual(sum(c.endswith("/events") for c in calls), 1)  # only the issue that changed
+
+    def test_notes_plan_carries_bullets_still_in_the_window(self):
+        merged = [{"number": 1, "title": "a", "modules": ["M01"]}, {"number": 2, "title": "b", "modules": ["M01"]},
+                  {"number": 4, "title": "d", "modules": ["M02"]}, {"number": 5, "title": "e", "modules": ["M03"]}]
+        prev = {"checked": True, "skipped": ["PR #4", "PR #7"], "modules": {
+            "M01 Identity": [{"text": "kept", "evidence": ["PR #1"]}, {"text": "half gone", "evidence": ["PR #2", "PR #3"]}],
+            "M03 Users": [{"text": "kept too", "evidence": ["PR #5"]}]}}
+        plan = progress.plan_notes(merged, prev)
+        self.assertEqual(plan["carried"]["M01 Identity"], [{"text": "kept", "evidence": ["PR #1"]}])
+        self.assertEqual([p["number"] for p in plan["todo"]], [2])  # PR 3 left the window, so PR 2 is written up again
+        self.assertEqual((plan["skipped"], plan["dropped"], plan["recheck"]), (["PR #4"], 1, ["M01 Identity"]))
+        unchecked = progress.plan_notes(merged, dict(prev, checked=False))
+        self.assertEqual((unchecked["carried"], len(unchecked["todo"])), ({}, 4))  # unchecked notes are never carried
+
+
 if __name__ == "__main__":
     unittest.main()

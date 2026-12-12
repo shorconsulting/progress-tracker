@@ -6,10 +6,13 @@ Standard library only. Data sources:
   * A local git checkout of each repository (code presence per module and the date each path first appeared).
 
 History needs no stored state: the 1-day and 7-day comparison points are recomputed from `created_at`,
-`closed_at`, `merged_at` and git first-add dates, so any account can run the report on any day.
+`closed_at`, `merged_at` and git first-add dates, so any account can run the report on any day. What GitHub
+returned is kept per repository under `cache/` only to make later runs fast (they fetch what changed since);
+deleting it, or `report --full`, costs time and nothing else.
 
 Usage:
-  progress.py report [--only owner/repo,...] [--skip owner/repo,...] [--out DIR] [--notes-dir DIR] [--no-clone] [--json]
+  progress.py report [--only owner/repo,...] [--skip owner/repo,...] [--out DIR] [--notes-dir DIR] [--no-clone] [--json] [--full]
+  progress.py notes-plan report.json [--prev DIR]
   progress.py render report.json [--notes-dir DIR] [--out DIR]
   progress.py repos list|enable|disable|add|remove [owner/repo] [--title T] [--modules NAME]
   progress.py config-path
@@ -18,8 +21,10 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import datetime as dt
 import fnmatch
+import gzip
 import html
 import json
 import os
@@ -192,6 +197,90 @@ class GitHub:
             if len(chunk) < per_page:
                 return items
             page += 1
+
+
+# ----------------------------------------------------------------------------- incremental store
+# What GitHub returned last time, per repository, so a run fetches only what changed since. `report --full` rebuilds
+# it. ponytail: an issue deleted or transferred away on GitHub stays in the store until a --full run.
+STORE_DIR = HOME / "cache"
+STORE_VERSION = 1
+OVERLAP = dt.timedelta(minutes=10)  # re-read a little before the last sync, in case a run and an edit crossed
+# the commits API filters by commit date, and a merge can bring in commits dated days earlier
+COMMIT_OVERLAP = dt.timedelta(days=14)
+TS = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def store_path(full: str) -> Path:
+    return STORE_DIR / (page.slug(full) + ".json.gz")
+
+
+def load_store(full: str, fresh: bool = False) -> dict:
+    empty = {"v": STORE_VERSION, "synced": None, "issues": {}, "prs": {}, "commits": {}, "label_at": {}}
+    if fresh:
+        return empty
+    try:
+        with gzip.open(store_path(full), "rt", encoding="utf-8") as fh:
+            store = json.load(fh)
+    except (OSError, ValueError, EOFError):  # missing or damaged: start over
+        return empty
+    return store if store.get("v") == STORE_VERSION else empty
+
+
+def save_store(full: str, store: dict) -> None:
+    STORE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = store_path(full).with_suffix(".tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+        json.dump(store, fh)
+    os.replace(tmp, store_path(full))
+
+
+def sync_issues(gh: GitHub, full: str, store: dict) -> int:
+    """Issues changed since the last sync (all of them the first time). Returns how many were read."""
+    since = f"&since={store['synced']}" if store.get("synced") else ""
+    got = [i for i in gh.paginate(f"repos/{full}/issues?state=all&sort=created&direction=asc{since}") if "pull_request" not in i]
+    for it in got:
+        store["issues"][str(it["number"])] = it
+    return len(got)
+
+
+def sync_prs(gh: GitHub, full: str, store: dict) -> int:
+    """Pull requests changed since the last sync: newest change first, stopping at the first page that is all older."""
+    def keep(p: dict) -> None:
+        for k in ("head", "base", "_links"):  # most of a pull request's bytes, and the report reads none of it
+            p.pop(k, None)
+        store["prs"][str(p["number"])] = p
+    since = store.get("synced")
+    if not since:
+        got = gh.paginate(f"repos/{full}/pulls?state=all&sort=created&direction=asc")
+        for p in got:
+            keep(p)
+        return len(got)
+    n, page_no = 0, 1
+    while True:
+        chunk = gh.get(f"repos/{full}/pulls?state=all&sort=updated&direction=desc&per_page=100&page={page_no}")
+        for p in chunk:
+            keep(p)
+        n += len(chunk)
+        if len(chunk) < 100 or (chunk[-1].get("updated_at") or "") < since:
+            return n
+        page_no += 1
+
+
+def sync_commits(gh: GitHub, full: str, store: dict, branch: str, start: dt.datetime) -> list[dict]:
+    """Commits on `branch` since `start`, reading from GitHub only the recent ones the store may lack."""
+    synced, have_from = parse_ts(store.get("synced")), parse_ts(store.get("commit_from"))
+    if synced and have_from and have_from <= start and store.get("commit_branch") == branch:
+        since = max(start, synced - COMMIT_OVERLAP)
+    else:
+        since, store["commits"] = start, {}
+        store["commit_from"], store["commit_branch"] = start.strftime(TS), branch
+    for c in gh.paginate(f"repos/{full}/commits?sha={branch}&since={since.strftime(TS)}"):
+        commit = c.get("commit") or {}
+        store["commits"][c["sha"]] = {"commit": {"message": commit.get("message"),
+                                                 "committer": {"date": (commit.get("committer") or {}).get("date")}}}
+    floor = start.strftime(TS)
+    store["commits"] = {k: v for k, v in store["commits"].items() if (v["commit"]["committer"]["date"] or "") >= floor}
+    return list(store["commits"].values())
 
 
 # ----------------------------------------------------------------------------- local checkout
@@ -649,12 +738,21 @@ def apply_label(gh: GitHub, full: str, issue: dict, name: str, warnings: list[st
     return True
 
 
-def label_applied_at(gh: GitHub, full: str, issue: dict, names: set[str]) -> dt.datetime | None:
-    """When one of `names` was last applied to the issue (falls back to the issue's updated_at)."""
+def label_applied_at(gh: GitHub, full: str, issue: dict, names: set[str], store: dict | None = None) -> dt.datetime | None:
+    """When one of `names` was last applied to the issue (falls back to the issue's updated_at).
+
+    One GitHub call per issue, so with a store the answer is kept until the issue next changes."""
+    key, seen = str(issue["number"]), [issue.get("updated_at"), sorted(names)]
+    hit = (store or {}).get("label_at", {}).get(key)
+    if hit and hit["seen"] == seen:
+        return parse_ts(hit["at"])
     events = gh.paginate(f"repos/{full}/issues/{issue['number']}/events")
     stamps = [parse_ts(e.get("created_at")) for e in events
               if e.get("event") == "labeled" and (e.get("label") or {}).get("name") in names]
-    return max((x for x in stamps if x), default=None) or parse_ts(issue.get("updated_at"))
+    at = max((x for x in stamps if x), default=None) or parse_ts(issue.get("updated_at"))
+    if store is not None:
+        store["label_at"][key] = {"seen": seen, "at": at.strftime(TS) if at else None}
+    return at
 
 
 _STOP = set("""the and for with that this from into over when then than are was were will not but has have had its our out
@@ -881,15 +979,24 @@ def backdate_and_backlink(issues: list[dict], prs: list[dict]) -> None:
                 p["body"] = (p.get("body") or "") + f"\nRef #{it['number']}"
 
 
-def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -> dict:
+def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, store: dict | None = None) -> dict:
+    """`store` (see load_store) makes the run incremental; without one, everything is fetched."""
     full = entry["repo"]
     probes = load_probes(entry.get("modules"))
     warnings: list[str] = []
 
-    log(f"{full}: fetching issues and pull requests")
-    raw = gh.paginate(f"repos/{full}/issues?state=all&sort=created&direction=asc")
-    issues = [i for i in raw if "pull_request" not in i]
-    prs = gh.paginate(f"repos/{full}/pulls?state=all&sort=created&direction=asc")
+    if store is None:
+        log(f"{full}: fetching issues and pull requests")
+        raw = gh.paginate(f"repos/{full}/issues?state=all&sort=created&direction=asc")
+        issues = [i for i in raw if "pull_request" not in i]
+        prs = gh.paginate(f"repos/{full}/pulls?state=all&sort=created&direction=asc")
+    else:
+        log(f"{full}: fetching issues and pull requests" + (f" changed since {store['synced']}" if store.get("synced") else " (first run: all of them)"))
+        ni, np_ = sync_issues(gh, full, store), sync_prs(gh, full, store)
+        log(f"{full}: read {ni} issue(s) and {np_} pull request(s) from GitHub")
+        # copies: the passes below edit issues and pull requests in place, and the store must keep what GitHub said
+        issues = copy.deepcopy(sorted(store["issues"].values(), key=lambda i: i["number"]))
+        prs = copy.deepcopy(sorted(store["prs"].values(), key=lambda p: p["number"]))
     log(f"{full}: {len(issues)} issues, {len(prs)} pull requests")
 
     # every repository gets the same status labels unless it sets either list (an empty list opts out)
@@ -991,7 +1098,8 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
         since = (now - dt.timedelta(days=lookback)).strftime("%Y-%m-%dT%H:%M:%SZ")
         branch = default_branch(entry, gh, full)
         log(f"{full}: scanning commits on {branch} since {since[:10]} for issue references")
-        commits = gh.paginate(f"repos/{full}/commits?sha={branch}&since={since}")
+        commits = (gh.paginate(f"repos/{full}/commits?sha={branch}&since={since}") if store is None
+                   else sync_commits(gh, full, store, branch, now - dt.timedelta(days=lookback)))
         for c in commits:
             t = parse_ts(((c.get("commit") or {}).get("committer") or {}).get("date"))
             message = (c.get("commit") or {}).get("message") or ""
@@ -1022,7 +1130,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool) -
         if it.get("state") == "closed" and it.get("state_reason") not in ("not_planned", "duplicate"):
             marked.append(parse_ts(it.get("closed_at")))
         if done_labels & names:
-            marked.append(label_applied_at(gh, full, it, done_labels) if n not in labelled else now)
+            marked.append(label_applied_at(gh, full, it, done_labels, store) if n not in labelled else now)
         marked = [x for x in marked if x]
         if marked:
             # dated by the earlier of the merge and the mark: a label added late (a backfill, a CI rollout) must not
@@ -1285,10 +1393,70 @@ def cmd_render(args: argparse.Namespace) -> int:
     src = Path(args.json_file)
     report = json.loads(src.read_text(encoding="utf-8"))
     out = Path(args.out) if args.out else src.parent
-    pages = write_pages(report, out, load_notes(args.notes_dir))
+    notes = load_notes(args.notes_dir)
+    pages = write_pages(report, out, notes)
+    if not args.out:  # the checked notes become what the next run's `notes-plan` carries forward
+        PREV_NOTES.mkdir(parents=True, exist_ok=True)
+        for slug, n in notes.items():
+            if n.get("checked"):
+                (PREV_NOTES / f"{slug}.json").write_text(json.dumps(n, indent=2), encoding="utf-8")
     print(f"html: {out / 'report.html'}")
     for t, repo, path in pages:
         print(f"repo-html: {repo} | {t} | {path}")
+    return 0
+
+
+PREV_NOTES = HOME / "out" / "latest" / "notes"
+
+
+def plan_notes(merged_prs: list[dict], prev: dict | None) -> dict:
+    """Split this window's pull requests into those the last checked notes already cover and those still to write up.
+
+    A bullet is carried when every pull request it rests on is still in the window; one that lost any of them is
+    dropped and its remaining pull requests go back on the to-do list. `recheck` names the modules that have both
+    carried bullets and new pull requests: new work there can make an old sentence ("no screen yet") untrue."""
+    merged = {f"PR #{p['number']}": p for p in merged_prs}
+    prev = prev if prev and prev.get("checked") else {}
+    carried: dict[str, list] = {}
+    dropped = 0
+    for mod, bullets in (prev.get("modules") or {}).items():
+        for b in bullets:
+            ev = b.get("evidence") or []
+            if ev and all(x in merged for x in ev):
+                carried.setdefault(mod, []).append({"text": b["text"], "evidence": ev})
+            else:
+                dropped += 1
+    skipped = sorted(x for x in prev.get("skipped") or [] if x in merged)
+    covered = {x for bs in carried.values() for b in bs for x in b["evidence"]} | set(skipped)
+    todo = [p for k, p in merged.items() if k not in covered]
+    touched = {m for p in todo for m in p.get("modules") or []}
+    return {"carried": carried, "skipped": skipped, "dropped": dropped, "intro": prev.get("intro"), "coming": prev.get("coming") or [],
+            "todo": [{"number": p["number"], "title": p.get("title"), "modules": p.get("modules") or []} for p in todo],
+            "recheck": sorted(m for m in carried if m.split(" ")[0] in touched)}
+
+
+def cmd_notes_plan(args: argparse.Namespace) -> int:
+    """Write `<report dir>/notes/<slug>.plan.json` per repository: what to carry forward and what is new."""
+    src = Path(args.json_file)
+    report = json.loads(src.read_text(encoding="utf-8"))
+    prev = load_notes(args.prev or str(PREV_NOTES))
+    out = src.parent / "notes"
+    out.mkdir(parents=True, exist_ok=True)
+    for r in report["repos"]:
+        slug = repo_slug(r["repo"])
+        plan = plan_notes(r.get("merged_prs") or [], prev.get(slug))
+        path = out / f"{slug}.plan.json"
+        path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        kept = sum(len(b) for b in plan["carried"].values())
+        if kept and not plan["todo"] and not plan["dropped"]:
+            # nothing merged and nothing left the window since the notes were checked: they stand as they are
+            (out / f"{slug}.json").write_text(json.dumps(
+                {"intro": plan["intro"], "modules": plan["carried"], "coming": plan["coming"], "skipped": plan["skipped"],
+                 "checked": True}, indent=2), encoding="utf-8")
+            print(f"notes-plan: {r['repo']} | nothing new, {kept} checked bullet(s) carried as they are | {out / f'{slug}.json'}")
+            continue
+        print(f"notes-plan: {r['repo']} | {kept} bullet(s) carried, {plan['dropped']} dropped, "
+              f"{len(plan['todo'])} pull request(s) to write up, {len(plan['recheck'])} module(s) to recheck | {path}")
     return 0
 
 
@@ -1312,11 +1480,15 @@ def cmd_report(args: argparse.Namespace) -> int:
     results = []
     failures = []
     for entry in repos:
+        store = load_store(entry["repo"], fresh=args.full)
         try:
-            results.append(analyze_repo(entry, gh, now, allow_clone=not args.no_clone))
+            results.append(analyze_repo(entry, gh, now, allow_clone=not args.no_clone, store=store))
+            store["synced"] = (now - OVERLAP).strftime(TS)  # only a run that finished moves the sync point
         except Exception as e:  # keep the other repos' report
             log(f"{entry['repo']}: FAILED: {e}")
             failures.append({"repo": entry["repo"], "error": str(e)})
+        finally:
+            save_store(entry["repo"], store)  # a failed run keeps what it did read, so the retry is shorter
     tz = cfg.get("timezone") or DEFAULT_TZ
     report = {"date": now.strftime("%Y-%m-%d"), "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
               "window": {"days": 7, "tz": tz, "start": window_start(now, 7, tz).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1365,6 +1537,8 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--mark-merged-done", action="store_true",
                     help="one-off backfill: put the done label on every issue that has merged work, QA label or not")
     rp.add_argument("--no-write", action="store_true", help="read-only: never create labels or label issues")
+    rp.add_argument("--full", action="store_true",
+                    help="ignore what earlier runs saved and fetch everything again (after deleting issues, or if numbers look off)")
     rp.add_argument("--notes-dir", help="folder of fact-checked week files, <repo slug>.json each, shown as the plain-terms section")
     rp.add_argument("--json", action="store_true", help="print the JSON report instead of the markdown summary")
     rp.set_defaults(fn=cmd_report)
@@ -1373,6 +1547,10 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--notes-dir")
     rd.add_argument("--out")
     rd.set_defaults(fn=cmd_render)
+    npl = sub.add_parser("notes-plan", help="split the window's pull requests into those the last checked notes cover and those still to write up")
+    npl.add_argument("json_file")
+    npl.add_argument("--prev", help="folder of the last checked notes (default ~/.claude/progress-tracker/out/latest/notes)")
+    npl.set_defaults(fn=cmd_notes_plan)
     rr = sub.add_parser("repos", help="list or toggle tracked repositories")
     rr.add_argument("action", choices=["list", "enable", "disable", "add", "remove"])
     rr.add_argument("repo", nargs="?")
