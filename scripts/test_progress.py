@@ -666,5 +666,15 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
 
+class WeekBaseTest(unittest.TestCase):
+    def test_week_ago_percent_uses_that_days_list(self):
+        """The tiles must agree with the summary's delta_week: 7 days ago is started-then over total-then."""
+        import page
+        m = {"issues": {"total": 200, "started": 180, "done": 170}, "week": {"total": 100, "started": 80, "done": 70}}
+        f, t = page.facts(m), page.totals([m])
+        self.assertEqual((f["s0"], f["d0"], f["s1"]), (80, 70, 90))
+        self.assertEqual(page.pct(t["s0"], t["n0"]), 80)
+
+
 if __name__ == "__main__":
     unittest.main()
