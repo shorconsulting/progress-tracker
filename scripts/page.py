@@ -46,8 +46,9 @@ def facts(m: dict) -> dict:
     """Per-module numbers on today's requirement list, for the bar 7 days ago and the bar now."""
     i, w = m["issues"], m.get("week") or {"started": 0, "done": 0}
     n = i["total"]
-    s0, s1, d0, d1 = pct(w["started"], n), pct(i["started"], n), pct(w["done"], n), pct(i["done"], n)
-    return {"n": n, "s0": s0, "s1": s1, "d0": d0, "d1": d1, "w": w, "left": n - i["started"],
+    n0 = w.get("total", n)  # 7 days ago is measured on that day's list, the same base as the summary's delta_week
+    s0, s1, d0, d1 = pct(w["started"], n0), pct(i["started"], n), pct(w["done"], n0), pct(i["done"], n)
+    return {"n": n, "n0": n0, "s0": s0, "s1": s1, "d0": d0, "d1": d1, "w": w, "left": n - i["started"],
             "state": state(d1, s1, n > 0 and i["done"] >= n), "moved": i["done"] - w["done"], "started_moved": i["started"] - w["started"]}
 
 
@@ -93,18 +94,18 @@ def label_of(m: dict) -> str:
 
 
 def totals(mods: list[dict]) -> dict:
-    t = {"n": 0, "s0": 0, "s1": 0, "d0": 0, "d1": 0}
+    t = {"n": 0, "n0": 0, "s0": 0, "s1": 0, "d0": 0, "d1": 0}
     for m in mods:
         i, w = m["issues"], m.get("week") or {"started": 0, "done": 0}
-        t["n"] += i["total"]; t["s1"] += i["started"]; t["d1"] += i["done"]; t["s0"] += w["started"]; t["d0"] += w["done"]
+        t["n"] += i["total"]; t["n0"] += w.get("total", i["total"]); t["s1"] += i["started"]; t["d1"] += i["done"]; t["s0"] += w["started"]; t["d0"] += w["done"]
     return t
 
 
 def auto_intro(r: dict, t: dict, a: str) -> str:
     s = r["summary"]
     moved = sum(1 for m in r["modules"] if facts(m)["moved"] > 0 or facts(m)["started_moved"] > 0)
-    return (f"Since {a}, {r['title']} went from {pct(t['s0'], t['n'])}% of its requirements started to {pct(t['s1'], t['n'])}%, and from "
-            f"{pct(t['d0'], t['n'])}% done to {pct(t['d1'], t['n'])}%. {s['prs_merged_week']} pull requests were merged and {moved} "
+    return (f"Since {a}, {r['title']} went from {pct(t['s0'], t['n0'])}% of its requirements started to {pct(t['s1'], t['n'])}%, and from "
+            f"{pct(t['d0'], t['n0'])}% done to {pct(t['d1'], t['n'])}%. {s['prs_merged_week']} pull requests were merged and {moved} "
             f"of {len(r['modules'])} modules moved. \"Done\" means merged and marked done; nothing here is called live.")
 
 
@@ -122,15 +123,15 @@ def summary_block(r: dict, win: dict, notes: dict | None) -> tuple[str, str]:
     a, _ = when(win["start"], win["tz"])
     t, s, wk = totals(r["modules"]), r["summary"], repo_notes(notes, r)
     left = t["n"] - t["s1"]
-    left0 = t["n"] - t["s0"]
+    left0 = t["n0"] - t["s0"]
     trend = s["prs_merged_week"] - s["prs_merged_prev_week"]
     intro = clean(wk.get("intro") or auto_intro(r, t, a))
     kp = lambda k, l, c: f'<div class="kpi"><b>{k}</b><span>{l}</span><span class="chg">{c}</span></div>'
     tiles = ('<div class="kpis">'
              + kp(f"{pct(t['s1'], t['n'])}%", f"{t['s1']:,} of {t['n']:,} requirements started (a PR opened or merged)",
-                  f"{chg(pct(t['s0'], t['n']), pct(t['s1'], t['n']))} · {pct(t['s0'], t['n'])}% on {e(a)} · 1 day {colored(e(fmt_pt(s['delta_day'])), s['delta_day'])}")
+                  f"{chg(pct(t['s0'], t['n0']), pct(t['s1'], t['n']))} · {pct(t['s0'], t['n0'])}% on {e(a)} · 1 day {colored(e(fmt_pt(s['delta_day'])), s['delta_day'])}")
              + kp(f"{pct(t['d1'], t['n'])}%", f"{t['d1']:,} of {t['n']:,} done (merged and marked done)",
-                  f"{chg(pct(t['d0'], t['n']), pct(t['d1'], t['n']))} · {pct(t['d0'], t['n'])}% on {e(a)} · 1 day {colored(e(fmt_pt(s.get('done_delta_day'))), s.get('done_delta_day'))}")
+                  f"{chg(pct(t['d0'], t['n0']), pct(t['d1'], t['n']))} · {pct(t['d0'], t['n0'])}% on {e(a)} · 1 day {colored(e(fmt_pt(s.get('done_delta_day'))), s.get('done_delta_day'))}")
              + kp(f"{left:,}", f"requirements still to be built ({pct(left, t['n'])}%)",
                   (f'<span class="up">−{left0 - left}</span>' if left < left0 else '<span class="muted">0</span>') + f" since {e(a)}")
              + kp(f"{s['prs_merged_week']:,}", "pull requests merged in 7 days",
@@ -171,7 +172,7 @@ def repo_sections(r: dict, win: dict, notes: dict | None) -> str:
             continue
         arrow = lambda x, y: f"({x}% → {y}%)" if x != y else f"({y}%)"
         cells = (f'<td class="num">{m["issues"]["started"]:,}/{f["n"]:,} <span class="muted">{arrow(f["s0"], f["s1"])}</span></td>'
-                 f'<td class="barcell"><div class="pair">{bar(a, f["w"]["started"], f["w"]["done"], f["n"], "was", f["d0"])}{bar(b, m["issues"]["started"], m["issues"]["done"], f["n"], "now", f["d1"])}</div></td>'
+                 f'<td class="barcell"><div class="pair">{bar(a, f["w"]["started"], f["w"]["done"], f["n0"], "was", f["d0"])}{bar(b, m["issues"]["started"], m["issues"]["done"], f["n"], "now", f["d1"])}</div></td>'
                  f'<td class="num">{m["issues"]["done"]:,} <span class="strong">{arrow(f["d0"], f["d1"])}</span></td>'
                  f'<td class="num dcol">{chg(f["d0"], f["d1"])}</td><td class="num dcol">{dpt(m.get("delta_day"))}</td>'
                  f'<td class="num">{m["prs_merged_week"]}</td>')

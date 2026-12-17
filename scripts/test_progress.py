@@ -579,6 +579,7 @@ class NotRequirementTests(unittest.TestCase):
             self.assertFalse(ok(title), title)
         self.assertFalse(ok("feat: guard deleteUser", [bug]))  # names only a defect ticket
         self.assertFalse(ok("feat: faster runners", labels=["kind:ci"]))
+        self.assertTrue(ok("feat(m05): budgets", [req], labels=["fast-builder", "lane:1"]))  # who built it is not what it is
 
 
 class Incremental(unittest.TestCase):
@@ -649,6 +650,38 @@ class Incremental(unittest.TestCase):
         self.assertEqual((plan["skipped"], plan["dropped"], plan["recheck"]), (["PR #4"], 1, ["M01 Identity"]))
         unchecked = progress.plan_notes(merged, dict(prev, checked=False))
         self.assertEqual((unchecked["carried"], len(unchecked["todo"])), ({}, 4))  # unchecked notes are never carried
+
+class RetryTests(unittest.TestCase):
+    def test_get_retries_a_dropped_connection_but_not_a_404(self):
+        gh = progress.GitHub.__new__(progress.GitHub)
+        calls = []
+
+        def flaky(path):
+            calls.append(path)
+            if path == "gone":
+                raise RuntimeError("GitHub API unavailable: gh: gh: Not Found (HTTP 404)")
+            if len(calls) < 3:
+                raise RuntimeError("GitHub API unavailable: gh: unexpected EOF; http: HTTP Error 404: Not Found")
+            return {"ok": True}
+
+        gh._get_once = flaky
+        progress.time.sleep = lambda s: None
+        self.assertEqual(gh.get("x"), {"ok": True})
+        self.assertEqual(len(calls), 3)
+        calls.clear()
+        with self.assertRaises(RuntimeError):
+            gh.get("gone")
+        self.assertEqual(len(calls), 1)
+
+
+class WeekBaseTest(unittest.TestCase):
+    def test_week_ago_percent_uses_that_days_list(self):
+        """The tiles must agree with the summary's delta_week: 7 days ago is started-then over total-then."""
+        import page
+        m = {"issues": {"total": 200, "started": 180, "done": 170}, "week": {"total": 100, "started": 80, "done": 70}}
+        f, t = page.facts(m), page.totals([m])
+        self.assertEqual((f["s0"], f["d0"], f["s1"]), (80, 70, 90))
+        self.assertEqual(page.pct(t["s0"], t["n0"]), 80)
 
 
 if __name__ == "__main__":
