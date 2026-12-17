@@ -416,13 +416,21 @@ class IssueAliasesTest(unittest.TestCase):
 
         entry = {"repo": "o/r", "moduleSource": "labels", "moduleLabelPattern": r"^(?!)(\d+)$", "moduleIdFormat": "M{n:02d}",
                  "trackedIssueLabels": ["story"], "qaLabels": [], "doneLabels": [], "unattributedIsExpected": True}
-        plain = progress.analyze_repo(dict(entry), Fake(), NOW, False)["summary"]
+        plain = progress.analyze_repo(dict(entry, closedCountsAsDone=False), Fake(), NOW, False)["summary"]
         self.assertEqual((plain["issues_started"], plain["issues_done"]), (0, 0))
         on = dict(entry, closedCountsAsDone=True,
                   issueAliases={"mention": r"\bAT-(\d+)(?:\s*(?:-|to)\s*(?:AT-)?(\d+))?", "title": r"^AT-(\d+)\b"})
         r = progress.analyze_repo(on, Fake(), NOW, False)
         self.assertEqual((r["summary"]["issues_started"], r["summary"]["issues_done"]), (4, 1))  # 24, 25, 26 started; #7 done
         self.assertTrue(r["closed_counts_as_done"])
+
+
+class OpsLabelsTest(unittest.TestCase):
+    def test_ci_and_ops_tickets_are_never_requirements(self):
+        r = progress.ModuleResolver({"moduleSource": "labels"}, [], "o/r")
+        for l in ("main-red", "steward", "fast-builder"):
+            self.assertFalse(r.is_tracked({"number": 1, "labels": [{"name": l}]}))
+        self.assertTrue(r.is_tracked({"number": 2, "labels": []}))
 
 
 class BackdateAndBacklinkTest(unittest.TestCase):
