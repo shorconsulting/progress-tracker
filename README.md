@@ -75,6 +75,9 @@ The prompt runs the command unattended and ends with the artifact link.
     (`[E03]` -> E03 in wyset, `Epic D` -> Epic D in tidyhaus); an epic the pattern misses shows as `#<number>`.
   Issues with no module form **M00 Foundation / unattributed**. Modules are always listed in the same order:
   M00, then ids ascending numerically (9.1, 9.2, 9.10), then lettered, then `#n`.
+  **Module names:** the epic title, else the module probes file, else the module label's description (`module:9.65`
+  described `9.65 Account Closure, Deletion & Data Rights` names 9.65). A module none of these names shows its id and
+  is listed in the report's warnings.
 - **% complete (module)**: done tracked issues / all tracked issues. *Done* = merged work and marked done (closed or
   labelled `done`; see below). A PR claims an issue when `#N` is in its
   title, or in its body after Ref / Closes / Fixes / Resolves / Implements / Issue(s), lists included
