@@ -11,9 +11,9 @@ returned is kept per repository under `cache/` only to make later runs fast (the
 deleting it, or `report --full`, costs time and nothing else.
 
 Usage:
-  progress.py report [--only owner/repo,...] [--skip owner/repo,...] [--out DIR] [--notes-dir DIR] [--no-clone] [--json] [--full]
+  progress.py report [--only owner/repo,...] [--skip owner/repo,...] [--out DIR] [--notes-dir DIR] [--no-clone] [--json] [--full] [--verbose]
   progress.py notes-plan report.json [--prev DIR]
-  progress.py render report.json [--notes-dir DIR] [--out DIR]
+  progress.py render report.json [--notes-dir DIR] [--out DIR] [--verbose]
   progress.py repos list|enable|disable|add|remove [owner/repo] [--title T] [--modules NAME]
   progress.py config-path
 """
@@ -1372,20 +1372,23 @@ def fmt_done_day(m: dict) -> str:
     return "0" if not n else f"+{n} ({fmt_delta(m.get('done_delta_day'), '')})"
 
 
-def render_markdown(report: dict) -> str:
+def render_markdown(report: dict, verbose: bool = False) -> str:
+    """The chat summary: by default only each repository's module progress table; `verbose` adds the overall figures."""
     lines = [f"# Build progress — {report['date']}", ""]
     for r in report["repos"]:
         s = r["summary"]
-        lines += [f"## {r['title']} (`{r['repo']}`)", "",
-                  f"- Overall: **{fmt_pct(s['pct'])} started** ({s['issues_started']}/{s['issues_total']} requirements have a PR started); "
-                  f"**{fmt_pct(s['done_pct'])} done** ({s['issues_done']}/{s['issues_total']} merged and marked done), "
-                  f"{fmt_delta(s['delta_day'])} vs yesterday, {fmt_delta(s['delta_week'])} vs last week",
-                  f"- Done in the last 24h by close date: {s.get('done_day', 0)} requirement(s), {fmt_delta(s.get('done_delta_day'))} done",
-                  f"- PRs merged: {s['prs_merged_day']} in the last 24h, {s['prs_merged_week']} in the last 7 days "
-                  f"(prev week {s['prs_merged_prev_week']}); {s['prs_open']} open",
-                  f"- Efficiency (7d): {s['prs_per_day_week']} PRs/day, "
-                  f"{s['pct_points_per_pr_week'] if s['pct_points_per_pr_week'] is not None else '–'} pt/PR, "
-                  f"{s['issues_per_pr_week'] if s['issues_per_pr_week'] is not None else '–'} issues/PR", ""]
+        lines += [f"## {r['title']} (`{r['repo']}`)", ""]
+        if verbose:
+            lines += [
+                f"- Overall: **{fmt_pct(s['pct'])} started** ({s['issues_started']}/{s['issues_total']} requirements have a PR started); "
+                f"**{fmt_pct(s['done_pct'])} done** ({s['issues_done']}/{s['issues_total']} merged and marked done), "
+                f"{fmt_delta(s['delta_day'])} vs yesterday, {fmt_delta(s['delta_week'])} vs last week",
+                f"- Done in the last 24h by close date: {s.get('done_day', 0)} requirement(s), {fmt_delta(s.get('done_delta_day'))} done",
+                f"- PRs merged: {s['prs_merged_day']} in the last 24h, {s['prs_merged_week']} in the last 7 days "
+                f"(prev week {s['prs_merged_prev_week']}); {s['prs_open']} open",
+                f"- Efficiency (7d): {s['prs_per_day_week']} PRs/day, "
+                f"{s['pct_points_per_pr_week'] if s['pct_points_per_pr_week'] is not None else '–'} pt/PR, "
+                f"{s['issues_per_pr_week'] if s['issues_per_pr_week'] is not None else '–'} issues/PR", ""]
         for w in r["warnings"]:
             lines.append(f"- Warning: {w}")
         hdr = "| Module | % started | Δ1d | Δ7d | Started/total | Done/total | Done 1d | PRs 7d | FE | BE | Wired |"
@@ -1420,15 +1423,15 @@ def load_notes(notes_dir: str | None) -> dict:
     return out
 
 
-def write_pages(report: dict, out: Path, notes: dict) -> list:
+def write_pages(report: dict, out: Path, notes: dict, verbose: bool = False) -> list:
     """The overview page plus one standalone page per repository (20b9fd83: each can be shared on its own URL)."""
-    (out / "report.html").write_text(page.render_html(report, "Build progress", notes), encoding="utf-8")
+    (out / "report.html").write_text(page.render_html(report, "Build progress", notes, verbose), encoding="utf-8")
     pages = []
     for r in report["repos"]:
         d = out / "repos" / repo_slug(r["repo"])
         d.mkdir(parents=True, exist_ok=True)
         solo = {**report, "repos": [r], "failures": []}
-        (d / "report.html").write_text(page.render_html(solo, repo_page_title(r), notes), encoding="utf-8")
+        (d / "report.html").write_text(page.render_html(solo, repo_page_title(r), notes, verbose), encoding="utf-8")
         pages.append((repo_page_title(r), r["repo"], d / "report.html"))
     return pages
 
@@ -1439,7 +1442,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     report = json.loads(src.read_text(encoding="utf-8"))
     out = Path(args.out) if args.out else src.parent
     notes = load_notes(args.notes_dir)
-    pages = write_pages(report, out, notes)
+    pages = write_pages(report, out, notes, args.verbose)
     if not args.out:  # the checked notes become what the next run's `notes-plan` carries forward
         PREV_NOTES.mkdir(parents=True, exist_ok=True)
         for slug, n in notes.items():
@@ -1550,8 +1553,8 @@ def cmd_report(args: argparse.Namespace) -> int:
             w.writerow(["repo", "pr", "pr_title", "issue", "issue_title", "how", "score", "merged"])
             for repo, x in links:
                 w.writerow([repo, x["pr"], x["pr_title"], x["issue"], x["issue_title"], x["how"], x["score"], x["merged"]])
-    pages = write_pages(report, out, load_notes(args.notes_dir))
-    (out / "summary.md").write_text(render_markdown(report), encoding="utf-8")
+    pages = write_pages(report, out, load_notes(args.notes_dir), args.verbose)
+    (out / "summary.md").write_text(render_markdown(report, args.verbose), encoding="utf-8")
     latest = HOME / "out" / "latest"
     if not args.out:
         latest.mkdir(parents=True, exist_ok=True)
@@ -1586,11 +1589,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="ignore what earlier runs saved and fetch everything again (after deleting issues, or if numbers look off)")
     rp.add_argument("--notes-dir", help="folder of fact-checked week files, <repo slug>.json each, shown as the plain-terms section")
     rp.add_argument("--json", action="store_true", help="print the JSON report instead of the markdown summary")
+    rp.add_argument("--verbose", action="store_true",
+                    help="full report: overall figures, tiles, highlights, notes and How to read this (default: module table only)")
     rp.set_defaults(fn=cmd_report)
     rd = sub.add_parser("render", help="re-render the pages from a report.json (after the notes are drafted and checked)")
     rd.add_argument("json_file")
     rd.add_argument("--notes-dir")
     rd.add_argument("--out")
+    rd.add_argument("--verbose", action="store_true", help="full page (default: module table only)")
     rd.set_defaults(fn=cmd_render)
     npl = sub.add_parser("notes-plan", help="split the window's pull requests into those the last checked notes cover and those still to write up")
     npl.add_argument("json_file")

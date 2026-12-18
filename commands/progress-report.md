@@ -1,16 +1,21 @@
 ---
-description: Build-progress report by module across your active repositories (last 7 days at the same time of day), published as one artifact per repository plus an overview
-argument-hint: "[--only owner/repo,...] [--skip owner/repo,...]"
+description: Module progress table across your active repositories (last 7 days at the same time of day), published as one artifact per repository plus an overview; --verbose for the full report
+argument-hint: "[--verbose] [--only owner/repo,...] [--skip owner/repo,...]"
 allowed-tools: Bash(python3 *), Bash(python *), Bash(git *), Bash(gh *), Read, Write, Agent, Artifact
 ---
 
 Produce the build-progress report and publish it as one artifact per repository (each with its own stable URL, so it
 can be shared with that repository's partner alone), plus one overview artifact when more than one repository ran.
-The page follows the build-status layout: a plain-language summary first, then tiles with the 7-day change, the
-module table with the bar from 7 days ago above today's bar, Moved most / Furthest behind, Biggest untouched gaps /
-Near done, "What changed in the last 7 days, in plain terms", Coming next, How to read this.
 
-The numbers come from a script. The plain-terms words come from one agent and are checked by a different agent before
+**Default: the module progress table only.** Each page holds the module table (the bar from 7 days ago above today's
+bar, started / done, the 7-day and 1-day change, PRs, frontend / backend / wiring, state) and any warnings, nothing
+else. Run steps 1, 6 and 7 and skip steps 2 to 5: no notes are drafted or fact-checked, and no agent is spawned.
+
+**`--verbose` in `$ARGUMENTS`: the full report.** The page follows the build-status layout: a plain-language summary
+first, then tiles with the 7-day change, the module table, Moved most / Furthest behind, Biggest untouched gaps /
+Near done, "What changed in the last 7 days, in plain terms", Coming next, How to read this. Run every step.
+
+The numbers come from a script. In verbose mode, the plain-terms words come from one agent and are checked by a different agent before
 anything is published; never publish bullets that were not checked. Run unattended except where a step says otherwise.
 
 The window is the last 7 days at the same time of day (David S: "build status = last 7 days at the same time of day"),
@@ -39,10 +44,13 @@ never Monday to today. The 1-day change is a secondary figure.
    `--full` only when asked to, after issues were deleted or moved to another repository, or when the numbers look
    wrong: it throws the saved copy away and fetches everything again.
 
-   Without notes, each page opens with a short factual paragraph generated from the numbers and has no plain-terms
-   section. Steps 2 to 5 add the words.
+   `$ARGUMENTS` passes `--verbose` through when it was given; without it the script writes the table-only pages and
+   prints only the module table per repository. In verbose mode without notes, each page opens with a short factual
+   paragraph generated from the numbers and has no plain-terms section. Steps 2 to 5 add the words.
 
-2. **Plan the notes.** Yesterday's checked notes are reused; only what is new gets written and checked.
+   **Default (no `--verbose`): go straight to step 6.**
+
+2. **Plan the notes (verbose only).** Yesterday's checked notes are reused; only what is new gets written and checked.
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/progress.py" notes-plan <out dir>/report.json
@@ -61,7 +69,7 @@ never Monday to today. The 1-day change is a secondary figure.
    were checked), the script has already written its checked notes file: skip steps 3 and 4 for that repository.
    When bullets were only dropped and there is no `todo`, step 3 still runs, to rewrite the intro. With no earlier notes everything is `todo`, which is a first run.
 
-3. **Draft the new notes (one agent, Sonnet).** For each repository with a `todo`, spawn an agent to write
+3. **Draft the new notes (verbose only; one agent, Sonnet).** For each repository with a `todo`, spawn an agent to write
    `<notes>/<slug>.json`. Give it the plan path, the report.json path (`repos[].merged_prs` lists the pull requests
    merged after `repos[].window_start`, with their modules; defect and CI pull requests are already left out), the
    repository, the local checkout path, and these rules:
@@ -82,7 +90,7 @@ never Monday to today. The 1-day change is a secondary figure.
      the pull requests open now, each with its PR in `evidence`.
    - Shape: `{"intro": "...", "modules": {"<id> <module name>": [{"text": "...", "evidence": ["PR #91"], "new": true}]}, "coming": [{"module": "<id> <name>", "text": "...", "evidence": ["PR #95"]}], "skipped": ["PR #92"]}`
 
-4. **Fact-check what is new (a different agent, Opus).** Spawn a fresh agent that did not write the draft. It checks,
+4. **Fact-check what is new (verbose only; a different agent, Opus).** Spawn a fresh agent that did not write the draft. It checks,
    against the merged PRs, their commit messages, their diffs and the default branch as it is now:
    - every sentence of the intro, every `"new": true` bullet and every coming item: merged in the window and on the
      default branch, does no more than the sentence says (screen or only a rule; reachable from a menu or not;
@@ -100,10 +108,10 @@ never Monday to today. The 1-day change is a secondary figure.
    misleads as much as a wrong "works". (The first Wyset page had 17 over-claims at this step; a Homeport draft
    written from titles and bodies alone had half its sentences rewritten.)
 
-5. Re-render with the checked notes:
+5. Re-render with the checked notes (verbose only):
 
    ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/progress.py" render <out dir>/report.json --notes-dir <out dir>/notes
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/progress.py" render <out dir>/report.json --notes-dir <out dir>/notes --verbose
    ```
 
    A notes file without `"checked": true` is ignored by the renderer. Rendering also saves the checked notes to
@@ -121,7 +129,7 @@ never Monday to today. The 1-day change is a secondary figure.
    one repository, skip the overview. For a test run, use a new title (for example `<Title> build progress (test)`) so no team's existing page is overwritten.
 
 7. Reply with the markdown summary the script printed followed by one artifact link per repository, then the overview
-   link if published, plus one line on anything the fact-check removed. Keep the module order as printed. If the
+   link if published, plus (verbose only) one line on anything the fact-check removed. Keep the module order as printed. If the
    script reported a warning or a failed repository, say so in one line each.
 
 ## Notes

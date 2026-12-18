@@ -186,6 +186,8 @@ class Formatting(unittest.TestCase):
         self.assertIn("w1", html_out)
         md = progress.render_markdown(report)
         self.assertIn("| M05 Orders <b> | 50.0% | +25.0 | +50.0 | 3/4 | 2/4 | 0 | 3 | ◐ | ✓ | ✗ |", md)
+        self.assertNotIn("Overall:", md)  # default: the module table only
+        self.assertIn("Overall:", progress.render_markdown(report, verbose=True))
 
 
 class ReposConfig(unittest.TestCase):
@@ -470,11 +472,11 @@ def report_for(mods, has_code=False):
 class LayoutTest(unittest.TestCase):
     MODS = [mod("9.1", 10, 9, 9, 5, 4, "Accounts"), mod("9.2", 10, 4, 1, 2, 0, "Orders"), mod("9.3", 10, 0, 0, 0, 0, "Reports")]
 
-    def page(self, notes=None):
-        return progress.page.render_html(report_for(self.MODS), "Ranch Rides build progress", notes)
+    def page(self, notes=None, verbose=True):
+        return progress.page.render_html(report_for(self.MODS), "Ranch Rides build progress", notes, verbose)
 
     def test_sections_in_order(self):
-        h = self.page()
+        h = self.page(verbose=True)
         marks = ["class=\"kpis\"", "Module by module", "Moved most since", "Furthest behind", "Biggest untouched gaps", "<h2>Near done", "How to read this"]
         pos = [h.index(m) for m in marks]
         self.assertEqual(pos, sorted(pos))
@@ -484,7 +486,7 @@ class LayoutTest(unittest.TestCase):
         rep = report_for(self.MODS)
         rep["repos"][0]["warnings"] = ["3 issue(s) labelled x", "second"]
         notes = {"o-r": {"checked": True, "intro": "i", "modules": {"Accounts": [{"text": "t", "evidence": []}]}}}
-        h = progress.page.render_html(rep, "T", notes)
+        h = progress.page.render_html(rep, "T", notes, verbose=True)
         self.assertLess(h.index("Module by module"), h.index("labeled x"))
         self.assertLess(h.index("labeled x"), h.index("in plain terms"))
         self.assertNotIn("labelled", h)
@@ -501,7 +503,7 @@ class LayoutTest(unittest.TestCase):
         self.assertNotIn('up', P.dpt(0.4))  # rounds to 0, so red
 
     def test_row_has_was_bar_above_now_bar_and_state(self):
-        h = self.page()
+        h = self.page(verbose=True)
         self.assertLess(h.index("pb was"), h.index("pb now"))
         self.assertIn("Near done</span>", h)   # Accounts: 90% done
         self.assertIn("Early</span>", h)       # Reports: nothing started
@@ -514,7 +516,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(progress.page.STATE["done"], "Done")
 
     def test_still_to_be_built_wording(self):
-        h = self.page()
+        h = self.page(verbose=True)
         self.assertIn("still to be built (", h)
         self.assertNotIn("not found", h)
 
@@ -538,7 +540,7 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("Coming next", h)
 
     def test_window_label_in_page(self):
-        h = self.page()
+        h = self.page(verbose=True)
         self.assertIn("last 7 days at the same time of day", h)
         self.assertIn("never Monday to today", h)
 
@@ -548,6 +550,35 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual(pages[0][0], "Ranch Rides build progress")
             self.assertTrue(pages[0][2].is_file())
             self.assertIn("<title>Ranch Rides build progress</title>", pages[0][2].read_text())
+
+
+    def test_default_page_is_the_module_table_only(self):
+        notes = {"o-r": {"checked": True, "intro": "Riders can sign in.", "modules": {"Accounts": [{"text": "Sign in works.", "evidence": ["PR #1"]}]},
+                         "coming": [{"module": "Orders", "text": "Checkout.", "evidence": []}]}}
+        rep = report_for(self.MODS)
+        rep["repos"][0]["warnings"] = ["a warning"]
+        h = progress.page.render_html(rep, "Ranch Rides build progress", notes)
+        self.assertIn("Module by module", h)
+        self.assertIn("pb was", h)
+        self.assertIn("a warning", h)
+        for gone in ('class="kpis"', "Moved most since", "Furthest behind", "Biggest untouched gaps", "<h2>Near done",
+                     "Riders can sign in.", "in plain terms", "Coming next", "How to read this"):
+            self.assertNotIn(gone, h)
+
+    def test_default_overview_has_one_table_per_repository(self):
+        rep = report_for(self.MODS)
+        rep["repos"].append({**rep["repos"][0], "repo": "o/s", "title": "Second build"})
+        h = progress.page.render_html(rep)
+        self.assertEqual(h.count("<table>"), 2)
+        self.assertIn("<h2>Second build</h2>", h)
+        self.assertNotIn("All active builds", h)
+
+    def test_verbose_flag_reaches_the_pages(self):
+        with tempfile.TemporaryDirectory() as d:
+            short = progress.write_pages(report_for(self.MODS), Path(d), {})[0][2].read_text()
+            full = progress.write_pages(report_for(self.MODS), Path(d), {}, verbose=True)[0][2].read_text()
+        self.assertNotIn("Furthest behind", short)
+        self.assertIn("Furthest behind", full)
 
 
 class NotRequirementTests(unittest.TestCase):

@@ -144,26 +144,13 @@ def fmt_pt(v) -> str:
     return "–" if v is None else (f"{round(v):+d}%" if round(v) else "0%")
 
 
-def repo_sections(r: dict, win: dict, notes: dict | None) -> str:
+def module_table(r: dict, win: dict, heading: str = "Module by module") -> str:
+    """The module progress table: the bar from 7 days ago above today's, per module. The whole compact page."""
     mods = r["modules"]
-    a, at = when(win["start"], win["tz"])
+    a, _ = when(win["start"], win["tz"])
     b, _ = when(win["end"], win["tz"])
     fx = {m["id"]: facts(m) for m in mods}
     code = r["has_code_columns"]
-    sm = lambda m: f'<li>{label_of(m)} '
-    moved = sorted((m for m in mods if fx[m["id"]]["moved"] > 0 or fx[m["id"]]["started_moved"] > 0),
-                   key=lambda m: (fx[m["id"]]["d1"] - fx[m["id"]]["d0"], fx[m["id"]]["s1"] - fx[m["id"]]["s0"]), reverse=True)[:8]
-    moved_h = "".join(f'{sm(m)}<span class="muted">· {fx[m["id"]]["s0"]}% → {fx[m["id"]]["s1"]}% started · {fx[m["id"]]["d0"]}% → {fx[m["id"]]["d1"]}% done</span></li>'
-                      for m in moved) or '<li class="muted">No module moved.</li>'
-    sized = [m for m in mods if fx[m["id"]]["n"]]
-    behind = sorted(sized, key=lambda m: (fx[m["id"]]["d1"], fx[m["id"]]["s1"], -fx[m["id"]]["n"]))[:8]
-    behind_h = "".join(f'{sm(m)}<span class="muted">· {fx[m["id"]]["d1"]}% done, {fx[m["id"]]["left"]} of {fx[m["id"]]["n"]} still to be built</span></li>' for m in behind)
-    gaps = sorted((m for m in sized if fx[m["id"]]["left"]), key=lambda m: -fx[m["id"]]["left"])[:6]
-    gaps_h = "".join(f'{sm(m)}<span class="muted">· {fx[m["id"]]["left"]} requirement{"s" if fx[m["id"]]["left"] != 1 else ""} still to be built ({pct(fx[m["id"]]["left"], fx[m["id"]]["n"])}%)</span></li>' for m in gaps) \
-        or '<li class="muted">No requirement is still to be built.</li>'
-    near = [m for m in sized if fx[m["id"]]["state"] in ("near", "done")]
-    near_h = f"{NEAR_DONE}% or more done: " + (", ".join(label_of(m) for m in near) or "none yet") + "."
-
     rows = []
     for m in mods:
         f = fx[m["id"]]
@@ -186,7 +173,29 @@ def repo_sections(r: dict, win: dict, notes: dict | None) -> str:
             + ("<th>Frontend</th><th>Backend</th><th>Wired</th>" if code else "") + "<th>State</th>")
     legend = (f'<div class="legend"><span><i style="background:var(--tested)"></i>Done (merged and marked done)</span><span><i style="background:var(--built)"></i>Started, not done</span>'
               f'<span><i style="background:var(--none);outline:1px solid var(--line)"></i>Still to be built</span><span>Each row: <b>{e(a)}</b> bar above, <b>{e(b)}</b> bar below</span></div>')
-    ledger = f'<section>\n<h2>Module by module</h2>\n{legend}\n<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>\n</section>'
+    ledger = f'<section>\n<h2>{e(heading)}</h2>\n{legend}\n<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>\n</section>'
+    return ledger
+
+
+def repo_sections(r: dict, win: dict, notes: dict | None) -> str:
+    mods = r["modules"]
+    a, _ = when(win["start"], win["tz"])
+    fx = {m["id"]: facts(m) for m in mods}
+    sm = lambda m: f'<li>{label_of(m)} '
+    moved = sorted((m for m in mods if fx[m["id"]]["moved"] > 0 or fx[m["id"]]["started_moved"] > 0),
+                   key=lambda m: (fx[m["id"]]["d1"] - fx[m["id"]]["d0"], fx[m["id"]]["s1"] - fx[m["id"]]["s0"]), reverse=True)[:8]
+    moved_h = "".join(f'{sm(m)}<span class="muted">· {fx[m["id"]]["s0"]}% → {fx[m["id"]]["s1"]}% started · {fx[m["id"]]["d0"]}% → {fx[m["id"]]["d1"]}% done</span></li>'
+                      for m in moved) or '<li class="muted">No module moved.</li>'
+    sized = [m for m in mods if fx[m["id"]]["n"]]
+    behind = sorted(sized, key=lambda m: (fx[m["id"]]["d1"], fx[m["id"]]["s1"], -fx[m["id"]]["n"]))[:8]
+    behind_h = "".join(f'{sm(m)}<span class="muted">· {fx[m["id"]]["d1"]}% done, {fx[m["id"]]["left"]} of {fx[m["id"]]["n"]} still to be built</span></li>' for m in behind)
+    gaps = sorted((m for m in sized if fx[m["id"]]["left"]), key=lambda m: -fx[m["id"]]["left"])[:6]
+    gaps_h = "".join(f'{sm(m)}<span class="muted">· {fx[m["id"]]["left"]} requirement{"s" if fx[m["id"]]["left"] != 1 else ""} still to be built ({pct(fx[m["id"]]["left"], fx[m["id"]]["n"])}%)</span></li>' for m in gaps) \
+        or '<li class="muted">No requirement is still to be built.</li>'
+    near = [m for m in sized if fx[m["id"]]["state"] in ("near", "done")]
+    near_h = f"{NEAR_DONE}% or more done: " + (", ".join(label_of(m) for m in near) or "none yet") + "."
+
+    ledger = module_table(r, win)
 
     wk = repo_notes(notes, r)
     order = {mod_key(m): i for i, m in enumerate(mods)}
@@ -197,12 +206,16 @@ def repo_sections(r: dict, win: dict, notes: dict | None) -> str:
     plain = (f'<section>\n<h2>What changed in the last 7 days, in plain terms</h2>\n<div class="three">{plain}</div>\n</section>' if plain else "")
     coming = "".join(f"<li><b>{e(c['module'])}.</b> {e(clean(c['text']))}</li>" for c in wk.get("coming", []))
     coming = f'<section>\n<h2>Coming next</h2>\n<ul>{coming}</ul>\n</section>' if coming else ""
-    warn = "".join(f'<p>{e(w.replace("labelled", "labeled"))}</p>' for w in r["warnings"])
-    warn = f'<section class="note warn warns">{warn}</section>' if warn else ""
+    warn = warnings_block(r)
     return (f'{ledger}\n{warn}\n'
             f'<section class="two"><div><h2>Moved most since {e(a)}</h2><ul>{moved_h}</ul></div><div><h2>Furthest behind</h2><ul>{behind_h}</ul></div></section>\n'
             f'<section class="two"><div><h2>Biggest untouched gaps</h2><ul>{gaps_h}</ul></div><div><h2>Near done</h2><p class="note">{near_h}</p></div></section>\n'
             f'{plain}\n{coming}')
+
+
+def warnings_block(r: dict) -> str:
+    warn = "".join(f'<p>{e(w.replace("labelled", "labeled"))}</p>' for w in r["warnings"])
+    return f'<section class="note warn warns">{warn}</section>' if warn else ""
 
 
 def how_to_read(win: dict, code: bool, closed_done: bool = False) -> str:
@@ -219,13 +232,22 @@ def how_to_read(win: dict, code: bool, closed_done: bool = False) -> str:
             + '</p><p>The plain-terms notes are drafted from the pull requests merged in the window and checked, sentence by sentence, by a second reviewer before the page is published.</p>')
 
 
-def render_html(report: dict, title: str = "Build progress", notes: dict | None = None) -> str:
+def render_html(report: dict, title: str = "Build progress", notes: dict | None = None, verbose: bool = False) -> str:
+    """The page. By default only the module progress table (one per repository); `verbose` adds the summary, tiles,
+    highlights, plain-terms notes, Coming next and How to read this."""
     win = report["window"]
     a, _ = when(win["start"], win["tz"])
     b, bt = when(win["end"], win["tz"])
     repos = report["repos"]
     body = []
-    if len(repos) > 1:
+    first_intro = ""
+    if not verbose:
+        for r in repos:
+            body.append(module_table(r, win, r["title"] if len(repos) > 1 else "Module by module"))
+            body.append(warnings_block(r))
+        lede = "Where the build stands, module by module. Each module shows the bar from 7 days earlier above today's bar."
+        foot = f'<section class="note"><p class="muted">Generated {e(report["generated_at"])} by the progress-tracker plugin.</p></section>'
+    elif len(repos) > 1:
         rows = ""
         for r in repos:
             t, s = totals(r["modules"]), r["summary"]
@@ -239,16 +261,17 @@ def render_html(report: dict, title: str = "Build progress", notes: dict | None 
             intro, tiles = summary_block(r, win, notes)
             body.append(f'<section><h2>{e(r["title"])}</h2><p class="context">{e(intro)}</p>{tiles}</section>')
         lede = f"{len(repos)} active repositories, each with its own page for sharing."
-        first_intro = ""
     else:
         r = repos[0] if repos else None
         lede = ""
-        first_intro = ""
         if r:
             intro, tiles = summary_block(r, win, notes)
             first_intro = f'<p class="context">{e(intro)}</p>'
             body.append(tiles)
             body.append(repo_sections(r, win, notes))
+    if verbose:
+        foot = (f'<section class="note"><h2>How to read this</h2>{how_to_read(win, any(r["has_code_columns"] for r in repos), any(r.get("closed_counts_as_done") for r in repos))}'
+                f'<p class="muted">Generated {e(report["generated_at"])} by the progress-tracker plugin.</p></section>')
     fails = "".join(f'<p class="note warn">{e(f["repo"])} failed: {e(f["error"])}</p>' for f in report.get("failures", []))
     eyebrow = f'{e(report["date"])} · last 7 days, {e(a)} to {e(b)}, {e(bt)}'
     lede = lede or ("Where the build stands, module by module. Each module shows the bar from 7 days earlier above today's bar, so the change is visible at a glance. "
@@ -257,8 +280,7 @@ def render_html(report: dict, title: str = "Build progress", notes: dict | None 
     return (f'<title>{e(title)}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n'
             f'<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="{FONTS}">\n'
             f'<style>{CSS}</style>\n<div class="wrap">\n<header><div class="eyebrow">{eyebrow}</div><h1>{e(title)}</h1><p>{e(lede)}</p>{first_intro}</header>\n'
-            f'{fails}{"".join(body)}\n<section class="note"><h2>How to read this</h2>{how_to_read(win, any(r["has_code_columns"] for r in repos), any(r.get("closed_counts_as_done") for r in repos))}'
-            f'<p class="muted">Generated {e(report["generated_at"])} by the progress-tracker plugin.</p></section>\n</div>\n')
+            f'{fails}{"".join(body)}\n{foot}\n</div>\n')
 
 
 FONTS = "https://fonts.googleapis.com/css2?family=Bitter:wght@500;700&family=Source+Sans+3:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap"
