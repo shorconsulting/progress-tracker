@@ -60,5 +60,9 @@ With no arguments, run `repos list`. Report the command's output as is. Each ent
 - The meter (**% started**) is the share of tracked requirements (issues) with at least one PR opened or merged that names
   them; **% done** is shown beside it (merged work that is also closed or labelled done). `startedFromCommits` (default
   false) also counts a default-branch commit that cites the requirement, for work that lands without a PR.
+- `markMergedDone` (default false): every run labels each tracked issue with merged work `done` (never closes one).
+  `labelFoundation` (default false, needs `moduleLabelFormat`): writes the M00 label on issues with no inferable module;
+  `foundationForUnlinkedPrs` with `moduleLabelFormat` writes it on unlinked merged PRs. `labelCap` (default 300) caps those
+  label writes per run.
 - `manageLabels` (default true): each report run first creates any missing status label, then puts `done` on issues that
   have merged work and `qa-passed`, then builds the report from the result. `report --no-write` only reads.
