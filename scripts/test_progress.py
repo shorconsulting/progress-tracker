@@ -385,7 +385,8 @@ class FoundationForUnlinkedPrsTest(unittest.TestCase):
             def get(self, path):
                 return [] if "/files" in path else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
-                return prs if "/pulls" in path else [] if "/commits" in path else lab("m01") if "/labels" in path else issues
+                named = [{"name": "m01", "description": "M01 Orders"}]  # a named module, so only the unattributed warnings are in play
+                return prs if "/pulls" in path else [] if "/commits" in path else named if "/labels" in path else issues
 
         entry = {"repo": "o/r", "moduleSource": "labels", "moduleLabelPattern": r"^m(\d{2})$", "moduleIdFormat": "M{n:02d}",
                  "trackedIssueLabels": ["story"], "qaLabels": [], "doneLabels": []}
