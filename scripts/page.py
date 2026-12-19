@@ -144,8 +144,8 @@ def fmt_pt(v) -> str:
     return "–" if v is None else (f"{round(v):+d}%" if round(v) else "0%")
 
 
-def module_table(r: dict, win: dict, heading: str = "Module by module") -> str:
-    """The module progress table: the bar from 7 days ago above today's, per module. The whole compact page."""
+def module_table(r: dict, win: dict) -> str:
+    """The module progress table: the bar from 7 days ago above today's, per module."""
     mods = r["modules"]
     a, _ = when(win["start"], win["tz"])
     b, _ = when(win["end"], win["tz"])
@@ -173,7 +173,7 @@ def module_table(r: dict, win: dict, heading: str = "Module by module") -> str:
             + ("<th>Frontend</th><th>Backend</th><th>Wired</th>" if code else "") + "<th>State</th>")
     legend = (f'<div class="legend"><span><i style="background:var(--tested)"></i>Done (merged and marked done)</span><span><i style="background:var(--built)"></i>Started, not done</span>'
               f'<span><i style="background:var(--none);outline:1px solid var(--line)"></i>Still to be built</span><span>Each row: <b>{e(a)}</b> bar above, <b>{e(b)}</b> bar below</span></div>')
-    ledger = f'<section>\n<h2>{e(heading)}</h2>\n{legend}\n<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>\n</section>'
+    ledger = f'<section>\n<h2>Module by module</h2>\n{legend}\n<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>\n</section>'
     return ledger
 
 
@@ -233,7 +233,7 @@ def how_to_read(win: dict, code: bool, closed_done: bool = False) -> str:
 
 
 def render_html(report: dict, title: str = "Build progress", notes: dict | None = None, verbose: bool = False) -> str:
-    """The page. By default only the module progress table (one per repository); `verbose` adds the summary, tiles,
+    """The page. By default the totals tiles and the module progress table (per repository); `verbose` adds the summary,
     highlights, plain-terms notes, Coming next and How to read this."""
     win = report["window"]
     a, _ = when(win["start"], win["tz"])
@@ -243,7 +243,9 @@ def render_html(report: dict, title: str = "Build progress", notes: dict | None 
     first_intro = ""
     if not verbose:
         for r in repos:
-            body.append(module_table(r, win, r["title"] if len(repos) > 1 else "Module by module"))
+            tiles = summary_block(r, win, None)[1]
+            body.append(f'<section><h2>{e(r["title"])}</h2>{tiles}</section>' if len(repos) > 1 else tiles)
+            body.append(module_table(r, win))
             body.append(warnings_block(r))
         lede = "Where the build stands, module by module. Each module shows the bar from 7 days earlier above today's bar."
         foot = f'<section class="note"><p class="muted">Generated {e(report["generated_at"])} by the progress-tracker plugin.</p></section>'

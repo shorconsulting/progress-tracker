@@ -553,7 +553,7 @@ class LayoutTest(unittest.TestCase):
             self.assertIn("<title>Ranch Rides build progress</title>", pages[0][2].read_text())
 
 
-    def test_default_page_is_the_module_table_only(self):
+    def test_default_page_is_the_totals_and_module_table(self):
         notes = {"o-r": {"checked": True, "intro": "Riders can sign in.", "modules": {"Accounts": [{"text": "Sign in works.", "evidence": ["PR #1"]}]},
                          "coming": [{"module": "Orders", "text": "Checkout.", "evidence": []}]}}
         rep = report_for(self.MODS)
@@ -562,7 +562,9 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("Module by module", h)
         self.assertIn("pb was", h)
         self.assertIn("a warning", h)
-        for gone in ('class="kpis"', "Moved most since", "Furthest behind", "Biggest untouched gaps", "<h2>Near done",
+        self.assertEqual(h.count('class="kpi"'), 4)
+        self.assertLess(h.index('class="kpis"'), h.index("Module by module"))  # totals above the table
+        for gone in ("Moved most since", "Furthest behind", "Biggest untouched gaps", "<h2>Near done",
                      "Riders can sign in.", "in plain terms", "Coming next", "How to read this"):
             self.assertNotIn(gone, h)
 
@@ -571,7 +573,8 @@ class LayoutTest(unittest.TestCase):
         rep["repos"].append({**rep["repos"][0], "repo": "o/s", "title": "Second build"})
         h = progress.page.render_html(rep)
         self.assertEqual(h.count("<table>"), 2)
-        self.assertIn("<h2>Second build</h2>", h)
+        self.assertEqual(h.count('class="kpis"'), 2)  # each build's own totals, under its own heading
+        self.assertLess(h.index("<h2>Second build</h2>"), h.rindex('class="kpis"'))
         self.assertNotIn("All active builds", h)
 
     def test_verbose_flag_reaches_the_pages(self):

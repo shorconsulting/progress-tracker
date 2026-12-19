@@ -2,7 +2,8 @@
 
 A Claude Code plugin that reports build progress across your active repositories.
 
-By default each repository's page is the **module progress table** only: per module, the bar from 7 days ago above
+By default each repository's page is the **totals** (started, done, still to be built, pull requests merged, each with
+its 7-day change) and the **module progress table**: per module, the bar from 7 days ago above
 today's bar, started / done, the 7-day and 1-day change, PRs merged, frontend / backend / wiring, and a state label.
 Add `--verbose` for the full build-status layout below.
 
@@ -39,7 +40,7 @@ the default entry for the same repository (settings you changed are kept).
 
 | Command | What it does |
 |---|---|
-| `/progress-report [--only a/b,c/d] [--skip a/b]` | Builds the module progress table and publishes it as one `<Title> build progress` artifact per repository, plus the `Build progress` overview when more than one repo ran |
+| `/progress-report [--only a/b,c/d] [--skip a/b]` | Builds the totals and the module progress table and publishes them as one `<Title> build progress` artifact per repository, plus the `Build progress` overview when more than one repo ran |
 | `/progress-report --verbose [...]` | The full report: also drafts and fact-checks the plain-terms notes, and publishes one `<Title> build progress` artifact per repository (stable URLs), plus the `Build progress` overview when more than one repo ran |
 | `/progress-repos list` | Shows the repositories in the config and whether each is on |
 | `/progress-repos enable owner/repo` / `disable owner/repo` | Turns a repository on or off for the daily run |
