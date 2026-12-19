@@ -1,5 +1,5 @@
 ---
-description: Module progress table across your active repositories (last 7 days at the same time of day), published as one artifact per repository plus an overview; --verbose for the full report
+description: Totals and module progress table across your active repositories (last 7 days at the same time of day), published as one artifact per repository plus an overview; --verbose for the full report
 argument-hint: "[--verbose] [--only owner/repo,...] [--skip owner/repo,...]"
 allowed-tools: Bash(python3 *), Bash(python *), Bash(git *), Bash(gh *), Read, Write, Agent, Artifact
 ---
@@ -7,7 +7,8 @@ allowed-tools: Bash(python3 *), Bash(python *), Bash(git *), Bash(gh *), Read, W
 Produce the build-progress report and publish it as one artifact per repository (each with its own stable URL, so it
 can be shared with that repository's partner alone), plus one overview artifact when more than one repository ran.
 
-**Default: the module progress table only.** Each page holds the module table (the bar from 7 days ago above today's
+**Default: the totals and the module progress table.** Each page holds the totals tiles (started, done, still to be
+built, pull requests merged, each with its 7-day change), the module table (the bar from 7 days ago above today's
 bar, started / done, the 7-day and 1-day change, PRs, frontend / backend / wiring, state) and any warnings, nothing
 else. Run steps 1, 6 and 7 and skip steps 2 to 5: no notes are drafted or fact-checked, and no agent is spawned.
 
@@ -44,7 +45,7 @@ never Monday to today. The 1-day change is a secondary figure.
    `--full` only when asked to, after issues were deleted or moved to another repository, or when the numbers look
    wrong: it throws the saved copy away and fetches everything again.
 
-   `$ARGUMENTS` passes `--verbose` through when it was given; without it the script writes the table-only pages and
+   `$ARGUMENTS` passes `--verbose` through when it was given; without it the script writes pages with the totals and the table, and
    prints only the module table per repository. In verbose mode without notes, each page opens with a short factual
    paragraph generated from the numbers and has no plain-terms section. Steps 2 to 5 add the words.
 
