@@ -3,7 +3,11 @@
   "_comment": "Copied to ~/.claude/progress-tracker/repos.json on first run. Toggle a repo with /progress-repos enable|disable <owner/repo>. moduleSource is 'labels' (a label names the module) or 'epics' (issues labelled epic are the modules; children are linked by #refs in either body). A repo whose 'modules' probes file has no code paths reports issue and PR progress only. 'localPath' names a checkout to use when the report runs on that machine (ignored elsewhere).",
   "repos": [
     {
-      "repo": "homeporthealth/app",
+      "repo": "HPortHealth/app",
+      "formerNames": [
+        "homeporthealth/app",
+        "HomePortHlth/app"
+      ],
       "enabled": true,
       "title": "Homeport Health platform",
       "modules": "homeporthealth-app",

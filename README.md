@@ -26,7 +26,7 @@ dates, so it gives the same answer from whichever Claude account runs it that da
 In a terminal Claude Code session:
 
 ```
-/plugin install progress-tracker --marketplace homeporthealth/app
+/plugin install progress-tracker --marketplace HPortHealth/app
 ```
 
 Answer `y` to add the marketplace and pick the user scope. The plugin needs `python3`, `git`, and GitHub read
@@ -67,7 +67,7 @@ create one) with:
   or, to pin the set of repositories regardless of that account's config:
 
   ```
-  /progress-report --only homeporthealth/app,owner/other-build
+  /progress-report --only HPortHealth/app,owner/other-build
   ```
 
 The prompt runs the command unattended and ends with the artifact link.
@@ -75,7 +75,7 @@ The prompt runs the command unattended and ends with the artifact link.
 ## What the numbers mean
 
 - **Modules** come from one of two sources per repository (`moduleSource` in the config):
-  - `labels`: an issue label matching `moduleLabelPattern` names the module (`m05` -> M05 in homeporthealth/app,
+  - `labels`: an issue label matching `moduleLabelPattern` names the module (`m05` -> M05 in HPortHealth/app,
     `module:9.12` -> 9.12 in ranch-rides). `moduleIdFormat` renders the id (`M{n:02d}`, `9.{n}`).
   - `epics`: issues labelled `epic` are the modules. An issue belongs to the epic whose body lists it (`#41`) or
     whose number its own body cites (`owner/repo#15`). The id comes from `epicIdPattern` over the epic title
@@ -129,14 +129,14 @@ The prompt runs the command unattended and ends with the artifact link.
 - **Backend**: share of the module's middleware domains with a route table (`routes.ts` = done, folder only = half).
 - **Wired**: share of the module's api-client hook files that exist (half) and whose exported `useX` hooks are
   referenced from the module's apps (full). ▲ marks a column that improved over the last 7 days.
-  These three columns need a probes file with code paths; today only homeporthealth/app has one, the other
+  These three columns need a probes file with code paths; today only HPortHealth/app has one, the other
   repositories report issue and PR progress.
 
 ## Repositories shipped in the default config
 
 | Repository | Modules | Tracked issues | Done signal |
 |---|---|---|---|
-| `homeporthealth/app` | labels `m01..m28` + code probes from MODULE-MAP | `agent:build` | closed or merged PR |
+| `HPortHealth/app` | labels `m01..m28` + code probes from MODULE-MAP | `agent:build` | closed or merged PR |
 | `Velocity-Org/ranch-rides` | labels `module:9.x`, names from the test-cases workbook and PRD | all but epics, decisions, questions | closed or merged PR |
 | `ShorConsultingInc/tidyhaus` | from the code: `config/modules/tidyhaus.json` (M01..M14), PRs that name no issue placed by their files, without warnings (`unattributedIsExpected`) | all but epics, questions, duplicates | merged work and marked done |
 | `Shor-Consulting-Inc/wyset` | epics `[E00]..[E14]` with their stories | `story` | closed, merged PR, or a `Ref #NN` commit on main |
@@ -180,7 +180,13 @@ Runs are incremental. The first run for a repository fetches every issue and pul
 finished run (issues by `since`, pull requests newest-change-first, the last 14 days of commits, and a done label's
 date only for an issue that changed). The numbers are computed from the full saved set every time, so they are the
 same as a full run's. `report --full` discards the saved copy; use it after issues are deleted or transferred,
-which the incremental read cannot see. The notes work the same way: `notes-plan` keeps the checked bullets whose
+which the incremental read cannot see.
+
+A copy is also kept in a folder other machines can reach, when there is one: `$PROGRESS_TRACKER_SHARED` (set it empty
+to turn this off), else `/mnt/project-files/progress-tracker/` in a Claude project's threads. A run starts from the
+newer of the two copies. It holds issue and pull request text, so share it only with people who can read the repository.
+
+The notes work the same way: `notes-plan` keeps the checked bullets whose
 pull requests are still in the 7-day window, and only pull requests no bullet covers are drafted and fact-checked.
 
 ## Changes
@@ -190,3 +196,7 @@ pull requests are still in the 7-day window, and only pull requests no bullet co
 - 0.11.0: incremental runs. GitHub data is saved per repository and later runs fetch only what changed (`--full`
   rebuilds); `notes-plan` carries checked bullets forward so only new pull requests are drafted and fact-checked;
   the drafting rules now require reading the diff and confirming the commit is on the default branch.
+- 0.13.0: the first read works past GitHub's 10,000-item page limit and runs in parallel; the saved copy is shared
+  through the project files, so a fresh machine or thread gets the fast update; only the fields the report uses are
+  saved; file dates come from one pass over the git history instead of one `git log` per path; a renamed repository is
+  found under its old name (`formerNames`); M29 to M31 have names.
