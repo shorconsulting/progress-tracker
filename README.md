@@ -1,7 +1,13 @@
 # progress-tracker
 
-A Claude Code plugin that reports build progress across your active repositories in the build-status layout.
-Each repository gets its own page: a plain-language summary of the latest progress first, then tiles with the 7-day
+A Claude Code plugin that reports build progress across your active repositories.
+
+By default each repository's page is the **totals** (started, done, still to be built, pull requests merged, each with
+its 7-day change) and the **module progress table**: per module, the bar from 7 days ago above
+today's bar, started / done, the 7-day and 1-day change, PRs merged, frontend / backend / wiring, and a state label.
+Add `--verbose` for the full build-status layout below.
+
+With `--verbose`, each repository gets its own page: a plain-language summary of the latest progress first, then tiles with the 7-day
 change, a module table showing the bar from 7 days ago above today's bar (percentages, change, and a state label of
 Near done / In progress / Early), Moved most and Furthest behind, Biggest untouched gaps and Near done, "What changed
 in the last 7 days, in plain terms" (per-module bullets checked against the merged PRs by a second agent), Coming
@@ -34,7 +40,8 @@ the default entry for the same repository (settings you changed are kept).
 
 | Command | What it does |
 |---|---|
-| `/progress-report [--only a/b,c/d] [--skip a/b]` | Builds the report, drafts and fact-checks the plain-terms notes, and publishes one `<Title> build progress` artifact per repository (stable URLs), plus the `Build progress` overview when more than one repo ran |
+| `/progress-report [--only a/b,c/d] [--skip a/b]` | Builds the totals and the module progress table and publishes them as one `<Title> build progress` artifact per repository, plus the `Build progress` overview when more than one repo ran |
+| `/progress-report --verbose [...]` | The full report: also drafts and fact-checks the plain-terms notes, and publishes one `<Title> build progress` artifact per repository (stable URLs), plus the `Build progress` overview when more than one repo ran |
 | `/progress-repos list` | Shows the repositories in the config and whether each is on |
 | `/progress-repos enable owner/repo` / `disable owner/repo` | Turns a repository on or off for the daily run |
 | `/progress-repos add owner/repo [--title T] [--modules NAME]` | Adds a repository (enabled) |
@@ -75,6 +82,9 @@ The prompt runs the command unattended and ends with the artifact link.
     (`[E03]` -> E03 in wyset, `Epic D` -> Epic D in tidyhaus); an epic the pattern misses shows as `#<number>`.
   Issues with no module form **M00 Foundation / unattributed**. Modules are always listed in the same order:
   M00, then ids ascending numerically (9.1, 9.2, 9.10), then lettered, then `#n`.
+  **Module names:** the epic title, else the module probes file, else the module label's description (`module:9.65`
+  described `9.65 Account Closure, Deletion & Data Rights` names 9.65). A module none of these names shows its id and
+  is listed in the report's warnings.
 - **% complete (module)**: done tracked issues / all tracked issues. *Done* = merged work and marked done (closed or
   labelled `done`; see below). A PR claims an issue when `#N` is in its
   title, or in its body after Ref / Closes / Fixes / Resolves / Implements / Issue(s), lists included
@@ -156,9 +166,9 @@ Tests: `python3 -m unittest discover -s tools/claude-plugins/progress-tracker/sc
 ## Script
 
 ```
-python3 scripts/progress.py report [--only a/b] [--skip a/b] [--notes-dir DIR] [--out DIR] [--full]
+python3 scripts/progress.py report [--only a/b] [--skip a/b] [--notes-dir DIR] [--out DIR] [--full] [--verbose]
 python3 scripts/progress.py notes-plan report.json [--prev DIR]    # which checked bullets carry over, which PRs are new
-python3 scripts/progress.py render report.json --notes-dir DIR     # re-render after the notes are checked
+python3 scripts/progress.py render report.json --notes-dir DIR --verbose  # re-render after the notes are checked
 python3 scripts/test_progress.py
 ```
 
