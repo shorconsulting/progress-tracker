@@ -649,6 +649,18 @@
       "hooks": [
         "privacy"
       ]
+    },
+    {
+      "id": "M29",
+      "name": "Compliance as a service"
+    },
+    {
+      "id": "M30",
+      "name": "AI client setup"
+    },
+    {
+      "id": "M31",
+      "name": "Provider portal"
     }
   ]
 }

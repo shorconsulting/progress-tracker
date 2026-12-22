@@ -8,7 +8,8 @@ Standard library only. Data sources:
 History needs no stored state: the 1-day and 7-day comparison points are recomputed from `created_at`,
 `closed_at`, `merged_at` and git first-add dates, so any account can run the report on any day. What GitHub
 returned is kept per repository under `cache/` only to make later runs fast (they fetch what changed since);
-deleting it, or `report --full`, costs time and nothing else.
+deleting it, or `report --full`, costs time and nothing else. Where a shared folder exists (see `shared_dir`) a copy
+is kept there too, so a machine that has never run the report starts from it.
 
 Usage:
   progress.py report [--only owner/repo,...] [--skip owner/repo,...] [--out DIR] [--notes-dir DIR] [--no-clone] [--json] [--full] [--verbose]
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import copy
 import datetime as dt
 import fnmatch
@@ -85,10 +87,19 @@ def load_config() -> dict:
     # default entry for the same repo; keys the user set are never overwritten
     with open(DEFAULT_CONFIG, encoding="utf-8") as f:
         defaults = {r["repo"].lower(): r for r in json.load(f).get("repos", [])}
+    former = former_names()
     for r in cfg["repos"]:
+        r["repo"] = former.get(r["repo"].lower(), r["repo"])
         for k, v in defaults.get(r["repo"].lower(), {}).items():
             r.setdefault(k, v)
     return cfg
+
+
+def former_names() -> dict[str, str]:
+    """Old name -> current name of repositories that were renamed (`formerNames` in the plugin default). GitHub
+    redirects an old name, but a token scoped to the new one is refused before the redirect."""
+    with open(DEFAULT_CONFIG, encoding="utf-8") as f:
+        return {old.lower(): r["repo"] for r in json.load(f).get("repos", []) for old in r.get("formerNames", [])}
 
 
 def save_config(cfg: dict) -> None:
@@ -221,60 +232,145 @@ COMMIT_OVERLAP = dt.timedelta(days=14)
 TS = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def store_path(full: str) -> Path:
-    return STORE_DIR / (page.slug(full) + ".json.gz")
+# the only fields the report reads; the rest of what GitHub sends is several times bigger
+KEEP = ("number", "title", "body", "state", "state_reason", "labels", "html_url",
+        "created_at", "updated_at", "closed_at", "merged_at")
+WORKERS = 8  # parallel reads: well under GitHub's limit of 100 at once
+MAX_PAGE = 100  # GitHub refuses to number pages past the first 10,000 items
+
+
+def shared_dir() -> Path | None:
+    """A folder several machines share, for the saved copy: PROGRESS_TRACKER_SHARED (empty turns it off), else the
+    project files of a Claude project when this runs in one of its threads."""
+    named = os.environ.get("PROGRESS_TRACKER_SHARED")
+    if named is not None:
+        return Path(named) if named else None
+    files = Path("/mnt/project-files")
+    return files / "progress-tracker" if files.is_dir() else None
+
+
+def store_path(full: str, base: Path | None = None) -> Path:
+    return (base or STORE_DIR) / (page.slug(full) + ".json.gz")
+
+
+def read_store(path: Path) -> dict | None:
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            store = json.load(fh)
+    except (OSError, ValueError, EOFError):  # missing or damaged
+        return None
+    return store if isinstance(store, dict) and store.get("v") == STORE_VERSION else None
 
 
 def load_store(full: str, fresh: bool = False) -> dict:
+    """The newest finished copy, this machine's or the shared one; an empty store when there is none."""
     empty = {"v": STORE_VERSION, "synced": None, "issues": {}, "prs": {}, "commits": {}, "label_at": {}}
     if fresh:
         return empty
+    mine, shared = read_store(store_path(full)), None
+    if shared_dir():
+        shared = read_store(store_path(full, shared_dir()))
+    if shared and shared.get("synced") and (not mine or (mine.get("synced") or "") < shared["synced"]):
+        log(f"{full}: starting from the shared copy of {shared['synced']}")
+        return shared
+    return mine or empty
+
+
+def write_store(path: Path, store: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # two machines may write the shared copy at once
     try:
-        with gzip.open(store_path(full), "rt", encoding="utf-8") as fh:
-            store = json.load(fh)
-    except (OSError, ValueError, EOFError):  # missing or damaged: start over
-        return empty
-    return store if store.get("v") == STORE_VERSION else empty
+        with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+            json.dump(store, fh)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def save_store(full: str, store: dict) -> None:
-    STORE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = store_path(full).with_suffix(".tmp")
-    with gzip.open(tmp, "wt", encoding="utf-8") as fh:
-        json.dump(store, fh)
-    os.replace(tmp, store_path(full))
+    write_store(store_path(full), store)
+    if shared_dir() and store.get("synced"):  # never share a first read that did not finish
+        try:
+            write_store(store_path(full, shared_dir()), store)
+        except OSError as e:
+            log(f"{full}: could not update the shared copy ({e}); this machine's copy is saved")
+
+
+def slim(item: dict) -> dict:
+    out = {k: item[k] for k in KEEP if k in item}
+    out["labels"] = [{"name": n} for n in label_names(item)]
+    return out
+
+
+def read_issues(gh: GitHub, full: str, since: str, until: str | None = None) -> dict[str, dict]:
+    """Issues last changed from `since` on (up to `until`), oldest change first. Each request starts at the last
+    change read instead of at a page number: GitHub refuses page numbers past 10,000 items, and an issue edited
+    during the read cannot push another one across a page boundary."""
+    found, page_no = {}, 1
+    while True:
+        chunk = gh.get(f"repos/{full}/issues?state=all&sort=updated&direction=asc&since={since}&per_page=100&page={page_no}")
+        for it in chunk:
+            if "pull_request" not in it:
+                found[str(it["number"])] = slim(it)
+        if len(chunk) < 100 or (until and chunk[-1]["updated_at"] > until):
+            return found
+        # a bulk edit can give more than a page of issues the same second; only then is the next page needed
+        since, page_no = (chunk[-1]["updated_at"], 1) if chunk[-1]["updated_at"] > since else (since, page_no + 1)
 
 
 def sync_issues(gh: GitHub, full: str, store: dict) -> int:
     """Issues changed since the last sync (all of them the first time). Returns how many were read."""
-    since = f"&since={store['synced']}" if store.get("synced") else ""
-    got = [i for i in gh.paginate(f"repos/{full}/issues?state=all&sort=created&direction=asc{since}") if "pull_request" not in i]
-    for it in got:
-        store["issues"][str(it["number"])] = it
+    if store.get("synced"):
+        got = read_issues(gh, full, store["synced"])
+    else:
+        # the first read: slices of the repository's life side by side, then whatever changed while they were read
+        now = dt.datetime.now(UTC).replace(microsecond=0)
+        first = gh.get(f"repos/{full}/issues?state=all&sort=created&direction=asc&per_page=1")
+        start = min(parse_ts(first[0]["created_at"]) if first else now, now)
+        edges = [(start + (now - start) * k / (WORKERS * 3)).strftime(TS) for k in range(WORKERS * 3)] + [None]
+        got = {}
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            for part in pool.map(lambda k: read_issues(gh, full, edges[k], edges[k + 1]), range(WORKERS * 3)):
+                for n, it in part.items():
+                    if n not in got or got[n]["updated_at"] <= it["updated_at"]:
+                        got[n] = it
+        got.update(read_issues(gh, full, (now - OVERLAP).strftime(TS)))
+    store["issues"].update(got)
     return len(got)
 
 
 def sync_prs(gh: GitHub, full: str, store: dict) -> int:
     """Pull requests changed since the last sync: newest change first, stopping at the first page that is all older."""
-    def keep(p: dict) -> None:
-        for k in ("head", "base", "_links"):  # most of a pull request's bytes, and the report reads none of it
-            p.pop(k, None)
-        store["prs"][str(p["number"])] = p
-    since = store.get("synced")
-    if not since:
-        got = gh.paginate(f"repos/{full}/pulls?state=all&sort=created&direction=asc")
-        for p in got:
-            keep(p)
-        return len(got)
-    n, page_no = 0, 1
-    while True:
-        chunk = gh.get(f"repos/{full}/pulls?state=all&sort=updated&direction=desc&per_page=100&page={page_no}")
-        for p in chunk:
-            keep(p)
-        n += len(chunk)
-        if len(chunk) < 100 or (chunk[-1].get("updated_at") or "") < since:
-            return n
-        page_no += 1
+    def pull(query: str, page_no: int) -> list:
+        return gh.get(f"repos/{full}/pulls?state=all&{query}&per_page=100&page={page_no}")
+
+    since, got = store.get("synced"), {}
+    if since:
+        for page_no in range(1, MAX_PAGE + 1):
+            chunk = pull("sort=updated&direction=desc", page_no)
+            got.update((str(p["number"]), slim(p)) for p in chunk)
+            if len(chunk) < 100 or (chunk[-1].get("updated_at") or "") < since:
+                break
+        else:
+            raise RuntimeError(f"more than {MAX_PAGE * 100} pull requests changed since {since}; run with --full")
+    else:
+        # by creation, so a page never shifts while others are read; past the page limit, the rest from the newest end
+        done = False
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            for direction in ("asc", "desc"):
+                for at in range(1, MAX_PAGE + 1, WORKERS):
+                    pages = range(at, min(at + WORKERS, MAX_PAGE + 1))
+                    for chunk in pool.map(lambda n: pull(f"sort=created&direction={direction}", n), pages):
+                        done = done or len(chunk) < 100 or (direction == "desc" and str(chunk[-1]["number"]) in got)
+                        got.update((str(p["number"]), slim(p)) for p in chunk)
+                    if done:
+                        break
+                if done:
+                    break
+        if not done:
+            raise RuntimeError(f"{full} has more than {2 * MAX_PAGE * 100} pull requests, too many to read")
+    store["prs"].update(got)
+    return len(got)
 
 
 def sync_commits(gh: GitHub, full: str, store: dict, branch: str, start: dt.datetime) -> list[dict]:
@@ -369,7 +465,7 @@ class Tree:
             self.ref = "HEAD"
             log(f"{repo}: {branch} is not fetched; reading HEAD")
         self.files = run_git(repo, "ls-tree", "-r", "--name-only", self.ref).splitlines()
-        self._first: dict[str, dt.datetime | None] = {}
+        self._first: dict[str, int] | None = None
 
     def exists(self, path: str) -> bool:
         return any(f == path or f.startswith(path.rstrip("/") + "/") for f in self.files)
@@ -379,14 +475,26 @@ class Tree:
         return [f for f in self.files if f.startswith(base + prefix)]
 
     def first_added(self, path: str) -> dt.datetime | None:
-        if path not in self._first:
+        """When the file, or the first file under the directory, was added. One pass over the history dates every
+        path; a `git log` per path took minutes on a long history."""
+        if self._first is None:
+            self._first = {}
             try:
-                out = run_git(self.repo, "log", "--diff-filter=A", "--format=%ct", "--reverse", self.ref, "--", path)
-                lines = [ln for ln in out.splitlines() if ln.strip()]
-                self._first[path] = dt.datetime.fromtimestamp(int(lines[0]), UTC) if lines else None
-            except RuntimeError:
-                self._first[path] = None
-        return self._first[path]
+                out = run_git(self.repo, "-c", "core.quotePath=false", "log", "--no-renames", "--diff-filter=A",
+                              "--name-only", "--format=@%ct", self.ref)
+            except RuntimeError as e:
+                log(f"{self.repo}: could not read when files were added ({e})")
+                out = ""
+            added = 0
+            for ln in out.splitlines():
+                if re.fullmatch(r"@\d+", ln):
+                    added = int(ln[1:])
+                    continue
+                while ln and self._first.get(ln, added + 1) > added:
+                    self._first[ln] = added
+                    ln = ln.rpartition("/")[0]
+        at = self._first.get(path.rstrip("/"))
+        return dt.datetime.fromtimestamp(at, UTC) if at is not None else None
 
     def grep_files(self, pattern: str, pathspec: str) -> list[str]:
         p = subprocess.run(["git", "-C", str(self.repo), "grep", "-l", "-E", pattern, self.ref, "--", pathspec],
@@ -1022,17 +1130,13 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
     warnings: list[str] = []
 
     if store is None:
-        log(f"{full}: fetching issues and pull requests")
-        raw = gh.paginate(f"repos/{full}/issues?state=all&sort=created&direction=asc")
-        issues = [i for i in raw if "pull_request" not in i]
-        prs = gh.paginate(f"repos/{full}/pulls?state=all&sort=created&direction=asc")
-    else:
-        log(f"{full}: fetching issues and pull requests" + (f" changed since {store['synced']}" if store.get("synced") else " (first run: all of them)"))
-        ni, np_ = sync_issues(gh, full, store), sync_prs(gh, full, store)
-        log(f"{full}: read {ni} issue(s) and {np_} pull request(s) from GitHub")
-        # copies: the passes below edit issues and pull requests in place, and the store must keep what GitHub said
-        issues = copy.deepcopy(sorted(store["issues"].values(), key=lambda i: i["number"]))
-        prs = copy.deepcopy(sorted(store["prs"].values(), key=lambda p: p["number"]))
+        store = load_store(full, fresh=True)
+    log(f"{full}: fetching issues and pull requests" + (f" changed since {store['synced']}" if store.get("synced") else " (first run: all of them)"))
+    ni, np_ = sync_issues(gh, full, store), sync_prs(gh, full, store)
+    log(f"{full}: read {ni} issue(s) and {np_} pull request(s) from GitHub")
+    # copies: the passes below edit issues and pull requests in place, and the store must keep what GitHub said
+    issues = copy.deepcopy(sorted(store["issues"].values(), key=lambda i: i["number"]))
+    prs = copy.deepcopy(sorted(store["prs"].values(), key=lambda p: p["number"]))
     log(f"{full}: {len(issues)} issues, {len(prs)} pull requests")
 
     # every repository gets the same status labels unless it sets either list (an empty list opts out)
@@ -1135,8 +1239,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
         since = (now - dt.timedelta(days=lookback)).strftime("%Y-%m-%dT%H:%M:%SZ")
         branch = default_branch(entry, gh, full)
         log(f"{full}: scanning commits on {branch} since {since[:10]} for issue references")
-        commits = (gh.paginate(f"repos/{full}/commits?sha={branch}&since={since}") if store is None
-                   else sync_commits(gh, full, store, branch, now - dt.timedelta(days=lookback)))
+        commits = sync_commits(gh, full, store, branch, now - dt.timedelta(days=lookback))
         for c in commits:
             t = parse_ts(((c.get("commit") or {}).get("committer") or {}).get("date"))
             message = (c.get("commit") or {}).get("message") or ""
@@ -1154,6 +1257,10 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
             merged_work[n] = t
     labelled: list[int] = []
     by_number = {i["number"]: i for i in issues}
+    dated = [it for n, it in by_number.items()
+             if n in resolver.by_issue and n in merged_work and done_labels & set(label_names(it))]
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:  # one call each: look the dates up side by side
+        list(pool.map(lambda it: label_applied_at(gh, full, it, done_labels, store), dated))
     for n, it in by_number.items():
         if n not in resolver.by_issue or n not in merged_work:
             continue
@@ -1512,8 +1619,9 @@ def cmd_notes_plan(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     cfg = load_config()
-    only = {s.strip().lower() for s in (args.only or "").split(",") if s.strip()}
-    skip = {s.strip().lower() for s in (args.skip or "").split(",") if s.strip()}
+    former = former_names()
+    only, skip = ({former.get(s.strip().lower(), s.strip()).lower() for s in (names or "").split(",") if s.strip()}
+                  for names in (args.only, args.skip))
     repos = [r for r in cfg["repos"]
              if (r.get("enabled", True) or r["repo"].lower() in only)
              and (not only or r["repo"].lower() in only) and r["repo"].lower() not in skip]
