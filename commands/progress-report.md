@@ -40,7 +40,8 @@ never Monday to today. The 1-day change is a secondary figure.
    fails, the others still report; the failure is listed at the end.
 
    The first run for a repository fetches everything from GitHub and saves it under
-   `~/.claude/progress-tracker/cache/`; every later run fetches only what changed since and is much shorter. A run
+   `~/.claude/progress-tracker/cache/`; every later run fetches only what changed since and is much shorter.
+   In a Claude project's threads the saved copy is also kept in the project files, so a new thread starts from it. A run
    that fails (a rate limit, a dropped connection) keeps what it did read, so run the same command again. Add
    `--full` only when asked to, after issues were deleted or moved to another repository, or when the numbers look
    wrong: it throws the saved copy away and fetches everything again.
