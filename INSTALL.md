@@ -6,9 +6,9 @@ Two ways; pick one per account.
 
 In a terminal Claude Code session on that account:
 
-    /plugin install progress-tracker --marketplace homeporthealth/app
+    /plugin install progress-tracker --marketplace HPortHealth/app
 
-Answer `y` to add the marketplace, choose the user scope. The account needs read access to homeporthealth/app.
+Answer `y` to add the marketplace, choose the user scope. The account needs read access to HPortHealth/app.
 
 ## B. From this zip (any account, no repository access needed)
 

@@ -1,4 +1,4 @@
-"""Unit tests for progress.py on synthetic data (no network, no git)."""
+"""Unit tests for progress.py on synthetic data (no network)."""
 import datetime as dt
 import os
 import re
@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("PROGRESS_TRACKER_HOME", tempfile.mkdtemp(prefix="pt-test-"))
+os.environ["PROGRESS_TRACKER_SHARED"] = ""  # never the real shared copy
 import progress  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -27,6 +28,21 @@ def issue(n, labels, created, closed=None):
 
 page_chip = progress.page.chip
 WINDOW = {"days": 7, "tz": "America/Los_Angeles", "start": "2026-10-05T19:00:00Z", "end": "2026-10-12T19:00:00Z"}
+
+
+def listing(path, issues, prs):
+    """What GitHub's issue and pull request lists answer (one page), or None for any other path."""
+    items = issues if "/issues?" in path else prs if "/pulls?" in path else None
+    if items is None:
+        return None
+    since = re.search(r"since=([^&]+)", path)
+    items = [dict({"created_at": ts(NOW)}, **i) for i in items]
+    items = [dict(i, updated_at=i.get("updated_at") or i["created_at"]) for i in items]
+    items = [i for i in items if not since or i["updated_at"] >= since.group(1)]
+    by = "updated_at" if "sort=updated" in path else "created_at"
+    size = int(re.search(r"per_page=(\d+)", path).group(1))
+    at = (int((re.search(r"[?&]page=(\d+)", path) or [0, 1])[1]) - 1) * size
+    return sorted(items, key=lambda i: (i[by], i["number"]), reverse="direction=desc" in path)[at:at + size]
 
 
 class IssueCounts(unittest.TestCase):
@@ -244,7 +260,8 @@ class AssignModulesTest(unittest.TestCase):
         class Fake:
             gh = None
             def get(self, path):
-                return [{"filename": "apps/api/src/billing/x.ts"}] if "/files" in path else {"default_branch": "main"}
+                found = listing(path, issues, prs)
+                return found if found is not None else [{"filename": "apps/api/src/billing/x.ts"}] if "/files" in path else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 return prs if "/pulls" in path else [] if "/commits" in path else lab("m01", "m02") if "/labels" in path else issues
 
@@ -275,7 +292,8 @@ class DoneDateTest(unittest.TestCase):
         class Fake:
             gh = None
             def get(self, path):
-                return {"default_branch": "main"}
+                found = listing(path, issues, prs)
+                return found if found is not None else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 if path.endswith("/events"):  # the label went on long after the merge
                     return [{"event": "labeled", "created_at": "2026-10-18T00:00:00Z", "label": {"name": "done"}}]
@@ -301,7 +319,8 @@ class DoneDateTest(unittest.TestCase):
         class Fake:
             gh = None
             def get(self, path):
-                return {"default_branch": "main"}
+                found = listing(path, issues, prs)
+                return found if found is not None else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 return prs if "/pulls" in path else [] if "/commits" in path or "/events" in path or "/labels" in path else issues
 
@@ -359,7 +378,8 @@ class FoundationForUnlinkedPrsTest(unittest.TestCase):
         class Fake:
             gh = None
             def get(self, path):
-                return [] if "/files" in path else {"default_branch": "main"}
+                found = listing(path, issues, prs)
+                return found if found is not None else [] if "/files" in path else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 return prs if "/pulls" in path else [] if "/commits" in path else lab("m01") if "/labels" in path else issues
 
@@ -383,7 +403,8 @@ class FoundationForUnlinkedPrsTest(unittest.TestCase):
         class Fake:
             gh = None
             def get(self, path):
-                return [] if "/files" in path else {"default_branch": "main"}
+                found = listing(path, issues, prs)
+                return found if found is not None else [] if "/files" in path else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 named = [{"name": "m01", "description": "M01 Orders"}]  # a named module, so only the unattributed warnings are in play
                 return prs if "/pulls" in path else [] if "/commits" in path else named if "/labels" in path else issues
@@ -413,7 +434,8 @@ class IssueAliasesTest(unittest.TestCase):
         class Fake:
             gh = None
             def get(self, path):
-                return [] if "/files" in path else {"default_branch": "main"}
+                found = listing(path, issues, prs)
+                return found if found is not None else [] if "/files" in path else {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 return prs if "/pulls" in path else [] if "/commits" in path or "/labels" in path else issues
 
@@ -634,17 +656,15 @@ class Incremental(unittest.TestCase):
             gh = None
             def get(self, path):
                 calls.append(path)
-                if "/pulls" in path:  # the incremental read: newest change first
-                    return sorted(prs, key=lambda p: p["updated_at"], reverse=True)
+                found = listing(path, issues, prs)
+                if found is not None:
+                    return found
                 return {"default_branch": "main"}
             def paginate(self, path, per_page=100):
                 calls.append(path)
                 if path.endswith("/events"):
                     return [{"event": "labeled", "created_at": "2026-10-01T00:00:00Z", "label": {"name": "done"}}]
-                if "/issues" in path:
-                    since = re.search(r"since=([^&]+)", path)
-                    return [i for i in issues if not since or i["updated_at"] >= since.group(1)]
-                return prs if "/pulls" in path else [] if "/commits" in path else lab("done")
+                return [] if "/commits" in path else lab("done")
 
         entry = {"repo": "o/r", "moduleSource": "epics", "epicLabel": "epic", "epicIdPattern": r"^\[E(\d+)\]",
                  "moduleIdFormat": "E{n:02d}", "trackedIssueLabels": ["story"], "manageLabels": False}
@@ -685,6 +705,103 @@ class Incremental(unittest.TestCase):
         self.assertEqual((plan["skipped"], plan["dropped"], plan["recheck"]), (["PR #4"], 1, ["M01 Identity"]))
         unchecked = progress.plan_notes(merged, dict(prev, checked=False))
         self.assertEqual((unchecked["carried"], len(unchecked["todo"])), ({}, 4))  # unchecked notes are never carried
+
+
+class FirstRead(unittest.TestCase):
+    """The first read of a repository too large for GitHub's numbered pages, and the copy other machines start from."""
+
+    def setUp(self):
+        self.env = os.environ.get("PROGRESS_TRACKER_SHARED")
+        self.home, self.shared = (Path(tempfile.mkdtemp(prefix="pt-store-")) for _ in range(2))
+        self.saved, progress.STORE_DIR = progress.STORE_DIR, self.home
+        os.environ["PROGRESS_TRACKER_SHARED"] = str(self.shared)
+
+    def tearDown(self):
+        progress.STORE_DIR = self.saved
+        os.environ["PROGRESS_TRACKER_SHARED"] = self.env or ""
+
+    def repo(self, n, same_second=False):
+        at = lambda k: ts(NOW - progress.DAY * 90 + progress.dt.timedelta(minutes=0 if same_second else k))  # noqa: E731
+        return [{"number": k, "title": f"T{k}", "body": "", "state": "open", "labels": [{"name": "m01", "color": "f00"}],
+                 "created_at": at(k), "updated_at": at(k), "user": {"login": "x"}} for k in range(1, n + 1)]
+
+    def fake(self, issues, prs, limit):
+        class Fake:
+            def get(self, path):
+                page_no = re.search(r"[?&]page=(\d+)", path)
+                if page_no and int(page_no.group(1)) > limit:
+                    raise RuntimeError("Pagination with the page parameter is not supported for large datasets (HTTP 422)")
+                return listing(path, issues, prs)
+        return Fake()
+
+    def test_reads_everything_past_the_page_limit(self):
+        issues, prs = self.repo(2500), self.repo(1500)
+        saved, progress.MAX_PAGE = progress.MAX_PAGE, 10
+        try:
+            store = progress.load_store("o/r")
+            gh = self.fake(issues, prs, limit=10)
+            self.assertEqual(progress.sync_issues(gh, "o/r", store), 2500)
+            self.assertEqual(progress.sync_prs(gh, "o/r", store), 1500)  # ten pages from each end
+            with self.assertRaises(RuntimeError):  # never a silently short list
+                progress.sync_prs(self.fake(issues, self.repo(2100), limit=10), "o/r", progress.load_store("o/r"))
+        finally:
+            progress.MAX_PAGE = saved
+        self.assertEqual(len(store["issues"]), 2500)
+        self.assertEqual(store["issues"]["7"]["labels"], [{"name": "m01"}])
+        self.assertNotIn("user", store["prs"]["7"])  # only what the report reads is saved
+
+    def test_more_than_a_page_changed_in_the_same_second(self):
+        got = progress.read_issues(self.fake(self.repo(350, same_second=True), [], limit=10), "o/r", "2000-01-01T00:00:00Z")
+        self.assertEqual(len(got), 350)
+
+    def test_a_new_machine_starts_from_the_shared_copy_and_the_newer_copy_wins(self):
+        store = progress.load_store("o/r")
+        progress.save_store("o/r", store)
+        self.assertEqual(list(self.shared.iterdir()), [])  # an unfinished first read is not shared
+        store["synced"], store["label_at"] = "2026-10-02T00:00:00Z", {"1": "shared"}
+        progress.save_store("o/r", store)
+        progress.STORE_DIR = Path(tempfile.mkdtemp(prefix="pt-new-"))
+        self.assertEqual(progress.load_store("o/r")["label_at"], {"1": "shared"})
+        self.assertIsNone(progress.load_store("o/r", fresh=True)["synced"])
+        progress.write_store(progress.store_path("o/r"), dict(store, synced="2026-10-03T00:00:00Z", label_at={}))
+        self.assertEqual(progress.load_store("o/r")["synced"], "2026-10-03T00:00:00Z")
+        progress.store_path("o/r", self.shared).write_bytes(b"cut short")
+        self.assertEqual(progress.load_store("o/r")["synced"], "2026-10-03T00:00:00Z")
+
+    def test_an_unwritable_shared_folder_does_not_fail_the_run(self):
+        blocked = self.shared / "file"
+        blocked.write_text("x")
+        os.environ["PROGRESS_TRACKER_SHARED"] = str(blocked)
+        store = dict(progress.load_store("o/r"), synced="2026-10-02T00:00:00Z")
+        progress.save_store("o/r", store)
+        self.assertEqual(progress.load_store("o/r")["synced"], "2026-10-02T00:00:00Z")
+
+
+class RenamedRepo(unittest.TestCase):
+    def test_an_existing_config_with_the_old_name_reads_the_new_one(self):
+        home = Path(tempfile.mkdtemp(prefix="pt-cfg-"))
+        (home / "repos.json").write_text('{"repos": [{"repo": "homeporthealth/app", "title": "Mine"}]}', encoding="utf-8")
+        progress.HOME, progress.CONFIG_PATH = home, home / "repos.json"
+        r = progress.find_repo(progress.load_config(), "HPortHealth/app")
+        self.assertEqual((r["title"], r["modules"]), ("Mine", "homeporthealth-app"))
+
+
+class FirstAdded(unittest.TestCase):
+    def test_dates_files_and_folders_from_one_pass(self):
+        repo = Path(tempfile.mkdtemp(prefix="pt-git-"))
+        git = lambda *a, **env: progress.subprocess.run(  # noqa: E731
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *a],
+            check=True, capture_output=True, env={**os.environ, **env})
+        git("init", "-q")
+        for day, name in (("01", "a/x.ts"), ("03", "a/b/y.ts")):
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(name)
+            git("add", ".")
+            git("commit", "-qm", name, GIT_COMMITTER_DATE=f"2026-10-{day}T00:00:00Z", GIT_AUTHOR_DATE="2026-01-01T00:00:00Z")
+        tree = progress.Tree(repo)
+        day = lambda p: tree.first_added(p) and tree.first_added(p).day  # noqa: E731
+        self.assertEqual([day(p) for p in ("a", "a/", "a/b", "a/b/y.ts", "a/x.ts", "gone")], [1, 1, 3, 3, 1, None])
+
 
 class RetryTests(unittest.TestCase):
     def test_get_retries_a_dropped_connection_but_not_a_404(self):
