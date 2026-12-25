@@ -264,6 +264,34 @@ class ReposConfig(unittest.TestCase):
         self.assertTrue(res.is_tracked(mk("closed", "waiting-on-partner")))
         self.assertTrue(res.is_tracked(mk("open")))
 
+    def test_partner_work_is_listed_and_its_pull_requests_still_count(self):
+        lab = lambda *n: [{"name": x} for x in n]  # noqa: E731
+        issue = lambda n, *l: {"number": n, "title": f"T{n}", "body": "", "state": "open", "state_reason": None,  # noqa: E731
+                               "labels": lab("agent:build", "m01", *l), "created_at": "2026-09-01T00:00:00Z",
+                               "closed_at": None, "updated_at": "2026-10-10T00:00:00Z"}
+        wait = "waiting-on-partner"
+        issues = [issue(1), issue(2, wait, "bug"), issue(3, wait, "epic"), issue(4, wait, "main-red"), issue(5, wait)]
+        pr = lambda n, t: {"number": n, "state": "open", "merged_at": None, "created_at": "2026-10-10T00:00:00Z",  # noqa: E731
+                           "title": t, "body": "", "labels": []}
+        prs = [pr(20, "feat: x (#5)"), pr(21, "feat: y (#5, #2)")]
+
+        class Fake:
+            gh = None
+            def get(self, path):
+                found = listing(path, issues, prs)
+                return found if found is not None else {"default_branch": "main"}
+            def paginate(self, path, per_page=100):
+                return prs if "/pulls" in path else [] if "/commits" in path or "/events" in path else (
+                    [{"name": "m01", "description": "M01 Identity"}] if "/labels" in path else issues)
+
+        entry = {"repo": "o/r", "trackedIssueLabels": ["agent:build"], "excludeIssueLabels": ["epic"],
+                 "manageLabels": False, "foundationForUnlinkedPrs": True}
+        r = progress.analyze_repo(entry, Fake(), NOW, False)
+        self.assertEqual(r["summary"]["issues_total"], 1)
+        self.assertEqual([w for w in r["warnings"] if "outside partner" in w],
+                         ["1 open requirement(s) that rely on an outside partner are not counted: #5"])
+        self.assertEqual({m["id"]: m["prs_open"] for m in r["modules"]}["M01"], 2)
+
 
 class RepoPages(unittest.TestCase):
     def test_each_repository_gets_a_page_titled_after_it(self):
