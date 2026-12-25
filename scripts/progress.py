@@ -522,13 +522,22 @@ def not_requirement(item: dict) -> bool:
     return any(l.lower() in NOT_REQUIREMENT_LABELS for l in label_names(item))
 
 
-def is_requirement_pr(pr: dict, named: list[dict], is_tracked) -> bool:
+def is_requirement_pr(pr: dict, named: list[dict], is_requirement) -> bool:
     """Whether a pull request counts as build work. `named` are the issues it names. It does not when it carries a
     defect or CI label, is titled as a fix / ci / test / build / chore / revert, or names defect or CI tickets and
     no tracked requirement."""
     if not_requirement(pr) or NOT_REQUIREMENT_PR_TITLE.match(pr.get("title") or ""):
         return False
-    return any(is_tracked(i) for i in named) or not any(not_requirement(i) for i in named)
+    return any(is_requirement(i) for i in named) or not any(not_requirement(i) for i in named)
+
+
+# open work that waits on an outside partner nobody wants to switch on yet: left out until it is done, and the page says so
+PARTNER_LABEL = "waiting-on-partner"
+
+
+def waits_on_partner(issue: dict) -> bool:
+    labels = label_names(issue)
+    return PARTNER_LABEL in labels and issue.get("state") != "closed" and "done" not in labels
 
 
 def label_names(item: dict) -> list[str]:
@@ -595,6 +604,11 @@ class ModuleResolver:
         self.id_format = entry.get("moduleIdFormat") or "M{n:02d}"
         self.exclude = set(entry.get("excludeIssueLabels") or []) | OPS_LABELS
         self.tracked = entry.get("trackedIssueLabels") or []
+        # `alwaysTrackedIssueLabels` widens the list from the plugin default. An install's saved `trackedIssueLabels` is
+        # never overwritten, so a label added to the default list would not reach it and its totals would differ.
+        # An empty list tracks every issue and needs no widening.
+        if self.tracked:
+            self.tracked = [*self.tracked, *(entry.get("alwaysTrackedIssueLabels") or [])]
         self.names: dict[str, str] = {}
         self.by_issue: dict[int, list[str]] = {}
         self.epic_numbers: set[int] = set()
@@ -647,6 +661,12 @@ class ModuleResolver:
                         self.by_issue[it["number"]].append(epic_id[int(n)])
 
     def is_tracked(self, issue: dict) -> bool:
+        """Whether the issue counts in the totals now."""
+        return self.is_requirement(issue) and not waits_on_partner(issue)
+
+    def is_requirement(self, issue: dict) -> bool:
+        """Whether the issue is a requirement, counted now or waiting on a partner. Pull requests are judged by this,
+        so work on a waiting requirement still counts as build work in its module."""
         labels = label_names(issue)
         if self.source == "epics" and issue["number"] in self.epic_numbers:
             return False
@@ -1187,7 +1207,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
     # requirement still shows that requirement was worked on, so the requirement bars do not move because of this.
     issue_by_number = {i["number"]: i for i in issues}
     build_pr = {p["number"] for p in prs if is_requirement_pr(
-        p, [issue_by_number[n] for n in refs_in(p.get("title") or "", p.get("body") or "") if n in issue_by_number], resolver.is_tracked)}
+        p, [issue_by_number[n] for n in refs_in(p.get("title") or "", p.get("body") or "") if n in issue_by_number], resolver.is_requirement)}
     not_req_issues = sum(1 for i in issues if not_requirement(i))
     log(f"{full}: left out {len(prs) - len(build_pr)} defect / CI pull request(s) and {not_req_issues} defect / CI issue(s) (not requirements)")
 
@@ -1211,7 +1231,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
                     pr_start[n] = t0
     inferred: list[dict] = []
     if entry.get("inferPrLinks"):
-        tracked_issues = [i for i in issues if resolver.is_tracked(i)]
+        tracked_issues = [i for i in issues if resolver.is_requirement(i)]
         tracked_nums = {i["number"] for i in tracked_issues}
         named = lambda p: [n for n in refs_in(p.get("title") or "", p.get("body") or "") if n in tracked_nums]  # noqa: E731
         unnamed = [p for p in prs if (p.get("merged_at") or p.get("state") == "open") and not named(p) and p["number"] in build_pr]
@@ -1296,6 +1316,10 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
                 merged_for[n] = closed_for[n] = t
     if labelled:
         log(f"{full}: labelled done: " + ", ".join(f"#{n}" for n in labelled))
+    waiting = sorted(n for n, it in by_number.items() if waits_on_partner(it) and resolver.is_requirement(it))
+    if waiting:
+        warnings.append(f"{len(waiting)} open requirement(s) that rely on an outside partner are not counted: "
+                        + ", ".join(f"#{n}" for n in waiting))
     stuck = sorted(n for n in merged_work if n in by_number and n not in merged_for and resolver.is_tracked(by_number[n]))
     if stuck:
         warnings.append(f"{len(stuck)} issue(s) have merged work but are not closed or labelled done: "
@@ -1335,7 +1359,7 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
     if entry.get("foundationForUnlinkedPrs"):
         linked_prs = {p["number"] for ps in prs_for.values() for p in ps}
         linked_prs |= {p["number"] for p in prs
-                       if any(n in by_number and resolver.is_tracked(by_number[n])
+                       if any(n in by_number and resolver.is_requirement(by_number[n])
                               for n in refs_in(p.get("title") or "", p.get("body") or ""))}
         moved = 0
         for p in prs:

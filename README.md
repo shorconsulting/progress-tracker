@@ -200,3 +200,7 @@ pull requests are still in the 7-day window, and only pull requests no bullet co
   through the project files, so a fresh machine or thread gets the fast update; only the fields the report uses are
   saved; file dates come from one pass over the git history instead of one `git log` per path; a renamed repository is
   found under its old name (`formerNames`); M29 to M31 have names.
+- 0.13.2: every install counts the same requirements for `HPortHealth/app`. `alwaysTrackedIssueLabels` in the default
+  config adds labels to an install's saved `trackedIssueLabels`, which is never overwritten; the imported features
+  (`gdt-import`) were counted only where someone had added that label by hand. Open issues labeled
+  `waiting-on-partner` are left out until they are done, and the page lists them.
