@@ -19,7 +19,7 @@
         "agent:build"
       ],
       "alwaysTrackedIssueLabels": [
-        "gdt-import"
+        "imported-feature"
       ],
       "excludeIssueLabels": [
         "epic"
