@@ -934,6 +934,25 @@ def apply_label(gh: GitHub, full: str, issue: dict, name: str, warnings: list[st
     return True
 
 
+def pr_file_names(gh: "GitHub", full: str, pr: dict, store: dict | None = None, read: bool = True) -> list[str] | None:
+    """The files a PR changed; None when GitHub would not say. One call per PR, so with a store the list is kept
+    until the PR next changes (a merged PR never does, so it is read once)."""
+    key, seen = str(pr["number"]), pr.get("merged_at") or pr.get("updated_at")
+    saved = store.setdefault("pr_files", {}) if store is not None else {}
+    hit = saved.get(key)
+    if hit and hit["seen"] == seen:
+        return hit["files"]
+    if not read:
+        return None
+    try:
+        got = gh.get(f"repos/{full}/pulls/{pr['number']}/files?per_page=100")
+    except RuntimeError:
+        return None
+    names = [f.get("filename", "") for f in got] if isinstance(got, list) else []
+    saved[key] = {"seen": seen, "files": names}
+    return names
+
+
 def label_applied_at(gh: GitHub, full: str, issue: dict, names: set[str], store: dict | None = None) -> dt.datetime | None:
     """When one of `names` was last applied to the issue (falls back to the issue's updated_at).
 
@@ -1407,15 +1426,20 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
     rules = PathRules(probes) if probes else None
     pr_file_mod: dict[int, str] = {}
     if rules:
+        unread = 0
+        # defect / CI PRs are left out of every count, so their files are never read
         for p in prs:
-            if p.get("state") == "open" or p.get("merged_at"):
-                try:
-                    files = gh.get(f"repos/{full}/pulls/{p['number']}/files?per_page=100")
-                except RuntimeError:
+            if p["number"] in build_pr and (p.get("state") == "open" or p.get("merged_at")):
+                names = pr_file_names(gh, full, p, store, read=not unread)  # after one failure, saved lists only
+                if names is None:
+                    unread += 1
                     continue
-                mid = rules.for_files([f.get("filename", "") for f in files]) if isinstance(files, list) else None
+                mid = rules.for_files(names)
                 if mid:
                     pr_file_mod[p["number"]] = mid
+        if unread:
+            warnings.append(f"GitHub did not return the changed files of {unread} pull request(s) (often its hourly limit); "
+                            "they are placed in a module by title and labels only. Run again later to fill them in.")
     pr_mods = {p["number"]: attribute_pr(p, resolver, domain_to_module) or ([pr_file_mod[p["number"]]] if p["number"] in pr_file_mod else [])
                for p in prs}
     assign_modules(entry, gh, full, issues, resolver, prs_for, domain_to_module, module_names, warnings, pr_mods, rules)
