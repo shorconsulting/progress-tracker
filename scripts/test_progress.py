@@ -236,6 +236,63 @@ class ReposConfig(unittest.TestCase):
         self.assertTrue(r["foundationForUnlinkedPrs"])
         self.assertEqual((r["title"], r["enabled"]), ("Mine", False))
 
+    def test_every_install_counts_the_labels_the_default_always_tracks(self):
+        home = Path(tempfile.mkdtemp(prefix="pt-cfg-"))
+        issues = [{"number": n, "title": "T", "body": "", "state": "open", "labels": [{"name": x} for x in ls]}
+                  for n, ls in ((1, ["agent:build"]), (2, ["imported-feature"]), (3, ["other"]), (4, ["imported-feature", "ci"]))]
+        saved = progress.HOME, progress.CONFIG_PATH
+        progress.HOME, progress.CONFIG_PATH = home, home / "repos.json"
+        try:
+            counts = []
+            for old in (None, ["agent:build"], ["agent:build", "imported-feature"]):  # new install, older install, edited by hand
+                if old is None:
+                    progress.CONFIG_PATH.unlink(missing_ok=True)
+                else:
+                    progress.save_config({"repos": [{"repo": "HPortHealth/app", "trackedIssueLabels": old,
+                                                     "alwaysTrackedIssueLabels": ["renamed-since"]}]})
+                entry = progress.find_repo(progress.load_config(), "HPortHealth/app")
+                res = progress.ModuleResolver(entry, issues, "HPortHealth/app")
+                counts.append([i["number"] for i in issues if res.is_tracked(i)])
+        finally:
+            progress.HOME, progress.CONFIG_PATH = saved
+        self.assertEqual(counts, [[1, 2]] * 3)
+
+    def test_open_partner_work_is_left_out_until_it_is_done(self):
+        res = progress.ModuleResolver({"trackedIssueLabels": ["agent:build"]}, [], "o/r")
+        mk = lambda state, *ls: {"number": 1, "state": state, "labels": [{"name": x} for x in ("agent:build", *ls)]}  # noqa: E731
+        self.assertFalse(res.is_tracked(mk("open", "waiting-on-partner")))
+        self.assertTrue(res.is_tracked(mk("open", "waiting-on-partner", "done")))
+        self.assertTrue(res.is_tracked(mk("closed", "waiting-on-partner")))
+        self.assertTrue(res.is_tracked(mk("open")))
+
+    def test_partner_work_is_listed_and_its_pull_requests_still_count(self):
+        lab = lambda *n: [{"name": x} for x in n]  # noqa: E731
+        issue = lambda n, *l: {"number": n, "title": f"T{n}", "body": "", "state": "open", "state_reason": None,  # noqa: E731
+                               "labels": lab("agent:build", "m01", *l), "created_at": "2026-09-01T00:00:00Z",
+                               "closed_at": None, "updated_at": "2026-10-10T00:00:00Z"}
+        wait = "waiting-on-partner"
+        issues = [issue(1), issue(2, wait, "bug"), issue(3, wait, "epic"), issue(4, wait, "main-red"), issue(5, wait)]
+        pr = lambda n, t: {"number": n, "state": "open", "merged_at": None, "created_at": "2026-10-10T00:00:00Z",  # noqa: E731
+                           "title": t, "body": "", "labels": []}
+        prs = [pr(20, "feat: x (#5)"), pr(21, "feat: y (#5, #2)")]
+
+        class Fake:
+            gh = None
+            def get(self, path):
+                found = listing(path, issues, prs)
+                return found if found is not None else {"default_branch": "main"}
+            def paginate(self, path, per_page=100):
+                return prs if "/pulls" in path else [] if "/commits" in path or "/events" in path else (
+                    [{"name": "m01", "description": "M01 Identity"}] if "/labels" in path else issues)
+
+        entry = {"repo": "o/r", "trackedIssueLabels": ["agent:build"], "excludeIssueLabels": ["epic"],
+                 "manageLabels": False, "foundationForUnlinkedPrs": True}
+        r = progress.analyze_repo(entry, Fake(), NOW, False)
+        self.assertEqual(r["summary"]["issues_total"], 1)
+        self.assertEqual([w for w in r["warnings"] if "outside partner" in w],
+                         ["1 open requirement(s) that rely on an outside partner are not counted: #5"])
+        self.assertEqual({m["id"]: m["prs_open"] for m in r["modules"]}["M01"], 2)
+
 
 class RepoPages(unittest.TestCase):
     def test_each_repository_gets_a_page_titled_after_it(self):

@@ -18,6 +18,9 @@
       "trackedIssueLabels": [
         "agent:build"
       ],
+      "alwaysTrackedIssueLabels": [
+        "imported-feature"
+      ],
       "excludeIssueLabels": [
         "epic"
       ],
