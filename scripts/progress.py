@@ -595,6 +595,11 @@ class ModuleResolver:
         self.id_format = entry.get("moduleIdFormat") or "M{n:02d}"
         self.exclude = set(entry.get("excludeIssueLabels") or []) | OPS_LABELS
         self.tracked = entry.get("trackedIssueLabels") or []
+        # `alwaysTrackedIssueLabels` widens the list from the plugin default. An install's saved `trackedIssueLabels` is
+        # never overwritten, so a label added to the default list would not reach it and its totals would differ.
+        # An empty list tracks every issue and needs no widening.
+        if self.tracked:
+            self.tracked = [*self.tracked, *(entry.get("alwaysTrackedIssueLabels") or [])]
         self.names: dict[str, str] = {}
         self.by_issue: dict[int, list[str]] = {}
         self.epic_numbers: set[int] = set()

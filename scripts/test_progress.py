@@ -236,6 +236,26 @@ class ReposConfig(unittest.TestCase):
         self.assertTrue(r["foundationForUnlinkedPrs"])
         self.assertEqual((r["title"], r["enabled"]), ("Mine", False))
 
+    def test_every_install_counts_the_labels_the_default_always_tracks(self):
+        home = Path(tempfile.mkdtemp(prefix="pt-cfg-"))
+        issues = [{"number": n, "title": "T", "body": "", "state": "open", "labels": [{"name": x} for x in ls]}
+                  for n, ls in ((1, ["agent:build"]), (2, ["gdt-import"]), (3, ["other"]), (4, ["gdt-import", "ci"]))]
+        saved = progress.HOME, progress.CONFIG_PATH
+        progress.HOME, progress.CONFIG_PATH = home, home / "repos.json"
+        try:
+            counts = []
+            for old in (None, ["agent:build"], ["agent:build", "gdt-import"]):  # new install, older install, edited by hand
+                if old is None:
+                    progress.CONFIG_PATH.unlink(missing_ok=True)
+                else:
+                    progress.save_config({"repos": [{"repo": "HPortHealth/app", "trackedIssueLabels": old}]})
+                entry = progress.find_repo(progress.load_config(), "HPortHealth/app")
+                res = progress.ModuleResolver(entry, issues, "HPortHealth/app")
+                counts.append([i["number"] for i in issues if res.is_tracked(i)])
+        finally:
+            progress.HOME, progress.CONFIG_PATH = saved
+        self.assertEqual(counts, [[1, 2]] * 3)
+
 
 class RepoPages(unittest.TestCase):
     def test_each_repository_gets_a_page_titled_after_it(self):
