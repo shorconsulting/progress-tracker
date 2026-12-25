@@ -256,6 +256,14 @@ class ReposConfig(unittest.TestCase):
             progress.HOME, progress.CONFIG_PATH = saved
         self.assertEqual(counts, [[1, 2]] * 3)
 
+    def test_open_partner_work_is_left_out_until_it_is_done(self):
+        res = progress.ModuleResolver({"trackedIssueLabels": ["agent:build"]}, [], "o/r")
+        mk = lambda state, *ls: {"number": 1, "state": state, "labels": [{"name": x} for x in ("agent:build", *ls)]}  # noqa: E731
+        self.assertFalse(res.is_tracked(mk("open", "waiting-on-partner")))
+        self.assertTrue(res.is_tracked(mk("open", "waiting-on-partner", "done")))
+        self.assertTrue(res.is_tracked(mk("closed", "waiting-on-partner")))
+        self.assertTrue(res.is_tracked(mk("open")))
+
 
 class RepoPages(unittest.TestCase):
     def test_each_repository_gets_a_page_titled_after_it(self):

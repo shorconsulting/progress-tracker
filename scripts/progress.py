@@ -531,6 +531,15 @@ def is_requirement_pr(pr: dict, named: list[dict], is_tracked) -> bool:
     return any(is_tracked(i) for i in named) or not any(not_requirement(i) for i in named)
 
 
+# open work that waits on an outside partner nobody wants to switch on yet: left out until it is done, and the page says so
+PARTNER_LABEL = "waiting-on-partner"
+
+
+def waits_on_partner(issue: dict) -> bool:
+    labels = label_names(issue)
+    return PARTNER_LABEL in labels and issue.get("state") != "closed" and "done" not in labels
+
+
 def label_names(item: dict) -> list[str]:
     return [l["name"] if isinstance(l, dict) else str(l) for l in item.get("labels", [])]
 
@@ -657,6 +666,9 @@ class ModuleResolver:
             return False
         if not_requirement(issue) or (self.exclude and any(l in self.exclude for l in labels)):
             return False
+        return not waits_on_partner(issue) and self.in_base(labels)
+
+    def in_base(self, labels: list[str]) -> bool:
         return not self.tracked or any(t in labels for t in self.tracked)
 
     def of_issue(self, issue: dict) -> list[str]:
@@ -1301,6 +1313,10 @@ def analyze_repo(entry: dict, gh: GitHub, now: dt.datetime, allow_clone: bool, s
                 merged_for[n] = closed_for[n] = t
     if labelled:
         log(f"{full}: labelled done: " + ", ".join(f"#{n}" for n in labelled))
+    waiting = sorted(n for n, it in by_number.items() if waits_on_partner(it) and resolver.in_base(label_names(it)))
+    if waiting:
+        warnings.append(f"{len(waiting)} open requirement(s) that rely on an outside partner are not counted: "
+                        + ", ".join(f"#{n}" for n in waiting))
     stuck = sorted(n for n in merged_work if n in by_number and n not in merged_for and resolver.is_tracked(by_number[n]))
     if stuck:
         warnings.append(f"{len(stuck)} issue(s) have merged work but are not closed or labelled done: "
