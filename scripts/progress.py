@@ -90,8 +90,12 @@ def load_config() -> dict:
     former = former_names()
     for r in cfg["repos"]:
         r["repo"] = former.get(r["repo"].lower(), r["repo"])
-        for k, v in defaults.get(r["repo"].lower(), {}).items():
+        default = defaults.get(r["repo"].lower(), {})
+        for k, v in default.items():
             r.setdefault(k, v)
+        # not a user setting: `repos enable` and the like save it, and a saved copy would outlive a renamed label
+        if "alwaysTrackedIssueLabels" in default:
+            r["alwaysTrackedIssueLabels"] = default["alwaysTrackedIssueLabels"]
     return cfg
 
 
@@ -225,7 +229,7 @@ class GitHub:
 # What GitHub returned last time, per repository, so a run fetches only what changed since. `report --full` rebuilds
 # it. ponytail: an issue deleted or transferred away on GitHub stays in the store until a --full run.
 STORE_DIR = HOME / "cache"
-STORE_VERSION = 1
+STORE_VERSION = 2  # 2: a renamed label does not mark its issues as changed, so saved copies held the old name
 OVERLAP = dt.timedelta(minutes=10)  # re-read a little before the last sync, in case a run and an edit crossed
 # the commits API filters by commit date, and a merge can bring in commits dated days earlier
 COMMIT_OVERLAP = dt.timedelta(days=14)

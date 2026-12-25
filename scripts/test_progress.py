@@ -239,16 +239,17 @@ class ReposConfig(unittest.TestCase):
     def test_every_install_counts_the_labels_the_default_always_tracks(self):
         home = Path(tempfile.mkdtemp(prefix="pt-cfg-"))
         issues = [{"number": n, "title": "T", "body": "", "state": "open", "labels": [{"name": x} for x in ls]}
-                  for n, ls in ((1, ["agent:build"]), (2, ["gdt-import"]), (3, ["other"]), (4, ["gdt-import", "ci"]))]
+                  for n, ls in ((1, ["agent:build"]), (2, ["imported-feature"]), (3, ["other"]), (4, ["imported-feature", "ci"]))]
         saved = progress.HOME, progress.CONFIG_PATH
         progress.HOME, progress.CONFIG_PATH = home, home / "repos.json"
         try:
             counts = []
-            for old in (None, ["agent:build"], ["agent:build", "gdt-import"]):  # new install, older install, edited by hand
+            for old in (None, ["agent:build"], ["agent:build", "imported-feature"]):  # new install, older install, edited by hand
                 if old is None:
                     progress.CONFIG_PATH.unlink(missing_ok=True)
                 else:
-                    progress.save_config({"repos": [{"repo": "HPortHealth/app", "trackedIssueLabels": old}]})
+                    progress.save_config({"repos": [{"repo": "HPortHealth/app", "trackedIssueLabels": old,
+                                                     "alwaysTrackedIssueLabels": ["renamed-since"]}]})
                 entry = progress.find_repo(progress.load_config(), "HPortHealth/app")
                 res = progress.ModuleResolver(entry, issues, "HPortHealth/app")
                 counts.append([i["number"] for i in issues if res.is_tracked(i)])
