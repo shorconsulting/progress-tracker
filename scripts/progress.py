@@ -90,8 +90,12 @@ def load_config() -> dict:
     former = former_names()
     for r in cfg["repos"]:
         r["repo"] = former.get(r["repo"].lower(), r["repo"])
-        for k, v in defaults.get(r["repo"].lower(), {}).items():
+        default = defaults.get(r["repo"].lower(), {})
+        for k, v in default.items():
             r.setdefault(k, v)
+        # not a user setting: `repos enable` and the like save it, and a saved copy would outlive a renamed label
+        if "alwaysTrackedIssueLabels" in default:
+            r["alwaysTrackedIssueLabels"] = default["alwaysTrackedIssueLabels"]
     return cfg
 
 

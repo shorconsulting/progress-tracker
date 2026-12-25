@@ -248,7 +248,8 @@ class ReposConfig(unittest.TestCase):
                 if old is None:
                     progress.CONFIG_PATH.unlink(missing_ok=True)
                 else:
-                    progress.save_config({"repos": [{"repo": "HPortHealth/app", "trackedIssueLabels": old}]})
+                    progress.save_config({"repos": [{"repo": "HPortHealth/app", "trackedIssueLabels": old,
+                                                     "alwaysTrackedIssueLabels": ["renamed-since"]}]})
                 entry = progress.find_repo(progress.load_config(), "HPortHealth/app")
                 res = progress.ModuleResolver(entry, issues, "HPortHealth/app")
                 counts.append([i["number"] for i in issues if res.is_tracked(i)])
