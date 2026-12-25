@@ -893,5 +893,33 @@ class WeekBaseTest(unittest.TestCase):
         self.assertEqual(page.pct(t["s0"], t["n0"]), 80)
 
 
+class PrFilesCacheTest(unittest.TestCase):
+    def test_merged_pr_files_are_read_once(self):
+        calls = []
+
+        class Gh:
+            def get(self, path):
+                calls.append(path)
+                return [{"filename": "services/middleware/src/domains/orders/routes.ts"}]
+
+        store, pr = {}, {"number": 7, "merged_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"}
+        first = progress.pr_file_names(Gh(), "o/r", pr, store)
+        self.assertEqual(progress.pr_file_names(Gh(), "o/r", pr, store), first)
+        self.assertEqual(len(calls), 1)
+        progress.pr_file_names(Gh(), "o/r", {"number": 8, "state": "open", "updated_at": "a"}, store)
+        progress.pr_file_names(Gh(), "o/r", {"number": 8, "state": "open", "updated_at": "b"}, store)  # pushed to
+        self.assertEqual(len(calls), 3)
+
+    def test_unreadable_files_are_not_saved(self):
+        class Gh:
+            def get(self, path):
+                raise RuntimeError("API rate limit exceeded (HTTP 403)")
+
+        store = {}
+        self.assertIsNone(progress.pr_file_names(Gh(), "o/r", {"number": 9, "merged_at": "x"}, store))
+        self.assertEqual(store["pr_files"], {})
+        self.assertIsNone(progress.pr_file_names(Gh(), "o/r", {"number": 9, "merged_at": "x"}, store, read=False))
+
+
 if __name__ == "__main__":
     unittest.main()
